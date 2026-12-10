@@ -99,6 +99,13 @@ func TestNoVerifyDenies(t *testing.T) {
 	} {
 		mustDeny(t, noVerifyRule, command)
 	}
+
+	// `--` ENDS THE VALUE AS WELL AS THE FLAGS, and this row is the only thing in either suite
+	// that pins it. `git commit -m -- --no-verify` commits with an EMPTY message and treats
+	// `--no-verify` as a pathspec, so no hook is skipped and the bash hook allows it (measured).
+	// subcommandArgv therefore refuses to swallow a `--` as a flag's value; drop that one guard
+	// and this denies, with nothing in the 346-row suite flipping to say so.
+	mustAllow(t, gitCmd+" "+commitSub+" -m -- --no-verify")
 }
 
 // Two carve-outs, both of them real git options with nothing to do with hooks, and both of them
@@ -270,9 +277,10 @@ func TestEnvPrefixDenies(t *testing.T) {
 	// PINNED by the `HUSKY=0 … commit` deny row.
 	mustAllow(t, "HUSKY=0 "+gitCmd+" config -l")
 
-	// An assignment with no command runs nothing, so there is no subcommand to deny. Reaching
-	// this row at all needs the force-push inside the substitution to be judged on its own
-	// invocation, which is why it is not a bare assignment.
+	// The bypass var in front of a command that is not git is nobody's business — this is a row
+	// of the bash suite (measured allow there too). It is pinned by CONSTRUCTION rather than by
+	// assertion: no mutation of rules_git.go can deny it, because the subcommand gate makes any
+	// non-git command word unreachable. Carried for parity with the suite, not as a pin.
 	mustAllow(t, "HUSKY_SKIP_HOOKS=1 npm test")
 }
 
@@ -427,6 +435,12 @@ func TestWrapperOptionsConsumed(t *testing.T) {
 	// word above denies. PINNED by that row: the two differ only by the path.
 	mustAllow(t, "/usr/bin/command "+gitCmd+" push --force origin main")
 
+	// `timeout` is the ONLY wrapper whose bare operand is consumed. `nice 10 …` is `nice` run on
+	// the command `10`, not nice-ness 10, so the scan stops at `10` and allows — which is what
+	// the live hook does (measured). Consume a leading digit for every wrapper instead and this
+	// denies.
+	mustAllow(t, "nice 10 "+gitCmd+" push --force origin main")
+
 	// `builtin`, `exec` and `eval` are shell MODIFIERS, not wrappers: they take no options of
 	// their own, so the loop consumes the bare word and nothing else. Measured on the AST: these
 	// three really do arrive as Args[0], whereas `if`, `!`, `while`, `for`, `case` and `time`
@@ -440,6 +454,11 @@ func TestWrapperOptionsConsumed(t *testing.T) {
 		"while true; do " + gitCmd + " " + commitSub + " --no-verify; done",
 		"case 1 in 1) " + gitCmd + " push --force origin main;; esac",
 		"time " + gitCmd + " push --force origin main",
+		// A modifier CLEARS the wrapper flag but leaves the pending duration alone, exactly as
+		// the bash does (it resets `wrapper` and not `wrapper_dur`), so `timeout`'s operand is
+		// still consumed across the `eval` and the binary is reached. Measured deny on the live
+		// hook; reset the duration here instead and the scan stops at `60`.
+		"timeout eval 60 " + gitCmd + " push --force origin main",
 	} {
 		if strings.Contains(command, "no-verify") {
 			mustDeny(t, noVerifyRule, command)
@@ -451,8 +470,34 @@ func TestWrapperOptionsConsumed(t *testing.T) {
 
 	// Redirections are the one piece of leading plumbing this port does NOT scan for: the AST
 	// hands them over on the statement, so they are never argv words and the git binary is
-	// already Args[0]. These rows are the proof that dropping the bash guard's is_redirect
-	// handling lost nothing.
+	// already Args[0].
+	//
+	// WHAT THESE ROWS PROVE, AND WHAT THEY DO NOT. They prove that a redirect can no longer end
+	// the hunt for the git binary, or hide a flag behind itself, in any of the five places the
+	// bash guard had to step over one. Every one of them puts the redirect where NO value-taking
+	// flag precedes it. They do NOT prove that dropping is_redirect lost nothing, and an earlier
+	// version of this comment claimed exactly that.
+	//
+	// The gap is the VALUE SLOT. The bash guard's argv builder left a redirect in argv as an
+	// ordinary token, so a value-taking flag ate the redirect; here the redirect is gone before
+	// the rules run, so the flag eats the word AFTER it instead. Three shapes, each measured on
+	// the live hook and against the real AST, and the divergence runs BOTH ways:
+	//
+	//	git commit -m 2>out --no-verify             bash deny, here allow   (under-deny)
+	//	git push -o >out --force origin main        bash deny, here allow   (under-deny)
+	//	git -c 2>out core.hooksPath=/x commit -m y  bash allow, here deny   (over-deny)
+	//
+	// For the first, the AST is args=[git commit -m --no-verify] with the redirect on the
+	// statement, so TakesValue("commit", "-m") drops `--no-verify` as the commit message; bash
+	// dropped `2>out` as the message and kept `--no-verify` a flag.
+	//
+	// THE CLASS IS UNREACHABLE FROM THIS FILE: Invocation.Redirects carries no position, so
+	// nothing here can know a redirect once stood between a flag and its value. Closing it means
+	// changing what Parse reports, not what these rules do — which is why this is disclosure
+	// rather than a fixed bug. In each row the Go answer is what the shell and git actually do,
+	// since the shell strips the redirect before execve. No row of the two bash suites has the
+	// shape (grepped: every value-taking flag against a following redirect operator, 0 hits), so
+	// the gate does not see it either way.
 	for _, command := range []string{
 		"2>&1 " + gitCmd + " push --force origin main",
 		">out.log " + gitCmd + " push --force origin main",

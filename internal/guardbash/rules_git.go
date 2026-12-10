@@ -89,6 +89,19 @@ func checkGit(inv Invocation, std string) (string, bool) {
 
 	cursor, bypass.hooksPath = scanGitOptions(args, cursor, bypass.hooksPath)
 
+	// RECORDED DIVERGENCE, DO NOT "FIX" THIS. An argv word whose Text is empty occupies the
+	// subcommand slot here, so `git "" push --force origin main` yields the subcommand `""`, no
+	// rule fires, and it ALLOWS — while hooks/guard-bash.sh denies it, because its unquoted word
+	// split dropped the empty word and `push` moved up (both measured). Go's reading is the
+	// semantically right one: the shell really does hand git an empty first argument, and git
+	// rejects it rather than pushing. No row of the bash suite has the shape; it is on Task 14's
+	// ledger.
+	//
+	// The obvious closure — skip words with an empty Text when choosing the subcommand — would
+	// CREATE a worse divergence than it closes. `git $X push --force origin main` is allowed by
+	// both guards today, and its `$X` flattens to an empty Text too (Unknowable, which phase 1
+	// does not read), so skipping empty words would start denying it in Go alone: an over-deny on
+	// ordinary shell, traded for an under-deny on a command that cannot push.
 	subcommand := ""
 	if cursor < len(args) {
 		subcommand = args[cursor].Text
@@ -162,16 +175,32 @@ type gitBypass struct {
 func scanAssigns(assigns []Assign) gitBypass {
 	var bypass gitBypass
 	for _, assign := range assigns {
-		switch kind, value := classifyAssign(assignToken(assign)); kind {
-		case assignEnvBypass:
-			bypass.env = true
-		case assignConfigKey:
-			bypass.hooksPath = bypass.hooksPath || IsHooksPathKey(value)
-		case assignOther, notAssign:
-		}
+		applyAssign(&bypass, assignToken(assign))
 	}
 
 	return bypass
+}
+
+// applyAssign records what one `NAME=value` word means for the bypass flags, and reports whether
+// the word was an assignment at all — in which case the caller must step over it rather than read
+// it as the command word.
+//
+// ONE function, called from both scanAssigns and scanPrefix, because the two paths must agree:
+// the whole point of re-spelling an Assign as a token is that `HUSKY=0 git …` and
+// `env HUSKY=0 git …` go through the same matcher, and a second copy of this dispatch is a place
+// for the two to drift apart silently.
+func applyAssign(bypass *gitBypass, token string) (isAssign bool) {
+	switch kind, value := classifyAssign(token); kind {
+	case assignEnvBypass:
+		bypass.env = true
+	case assignConfigKey:
+		bypass.hooksPath = bypass.hooksPath || IsHooksPathKey(value)
+	case assignOther:
+	case notAssign:
+		return false
+	}
+
+	return true
 }
 
 // scanPrefix walks the words in FRONT of the git binary and returns where it stopped, plus the
@@ -198,14 +227,7 @@ func scanPrefix(args []Word, bypass gitBypass) (int, gitBypass) {
 	for cursor < len(args) {
 		token := args[cursor].Text
 
-		if kind, value := classifyAssign(token); kind != notAssign {
-			switch kind {
-			case assignEnvBypass:
-				bypass.env = true
-			case assignConfigKey:
-				bypass.hooksPath = bypass.hooksPath || IsHooksPathKey(value)
-			case assignOther, notAssign:
-			}
+		if applyAssign(&bypass, token) {
 			cursor++
 
 			continue

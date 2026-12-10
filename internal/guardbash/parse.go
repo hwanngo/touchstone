@@ -59,9 +59,18 @@ type Redirect struct {
 // Append distinguishes `HUSKY+=0` from `HUSKY=0`, which Name and Value cannot. It is recorded
 // because it is a DECISION, not decoration: the bash guard's env-bypass arm matches neither
 // `HUSKY=0` nor `HUSKY=*` against the append form, so `HUSKY+=0 git commit -m x` and
-// `SKIP+=lint git commit -m x` are both allowed there (measured). A rule reproducing that parity
-// must skip appends; a rule built on `Name + "=" + Value` would deny them instead — the safe
-// direction, but a divergence this type would otherwise be making on the rule's behalf.
+// `SKIP+=lint git commit -m x` are both allowed there (measured). A rule built on
+// `Name + "=" + Value` would deny them instead — the safe direction, but a divergence this type
+// would otherwise be making on the rule's behalf.
+//
+// DO NOT READ THAT AS "SKIP APPENDS", which this comment used to say and which is measurably
+// wrong. The bash guard's GIT_CONFIG_KEY_n arm is the glob `GIT_CONFIG_KEY_[0-9]*=*`, whose `*`
+// swallows the `+`, so `GIT_CONFIG_KEY_0+=core.hooksPath git commit -m x` DENIES there
+// (measured) while `HUSKY+=0` allows. A rule that dropped every append would lose that deny.
+// Append exists so a rule can RE-SPELL the word the bash guard matched — `Name + "+=" + Value`
+// when it is set, `Name + "=" + Value` when it is not — and run one matcher over it, rather than
+// case-analysing the append form per variable. See applyAssign and assignToken in rules_git.go,
+// which is also what keeps the Assigns path and the `env NAME=value` Args path from drifting.
 type Assign struct {
 	Name   string
 	Value  Word
