@@ -1,6 +1,6 @@
 # Blocking agent hooks in Go — design
 
-**Date:** 2026-12-10 · **Status:** awaiting review · **Decision record:** [ADR-0001](adr/0001-go-for-blocking-agent-hooks.md)
+**Date:** 2026-12-10 · **Status:** approved; phase 1 planned · **Decision record:** [ADR-0001](adr/0001-go-for-blocking-agent-hooks.md)
 
 The ADR records *what* was decided and why. This spec is the implementation detail: module
 layout, the policy substrate, how parity is proven, and what lands in which phase.
