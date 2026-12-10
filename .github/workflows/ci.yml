@@ -170,6 +170,60 @@ jobs:
       - name: Run test suite
         run: bash tests/run.sh
 
+  # The Go hook binary (cmd/touchstone-hook). `just test` above is bash-only, so nothing in the
+  # `tests` job runs the binary: the two parity replays below are what checks that the Go
+  # port decides the way the bash hooks do. They need the built binary, hence build-then-replay in
+  # one job. Tool versions are pinned (gofumpt v0.12.0, golangci-lint v2.16.0, the versions this
+  # was measured with) so CI cannot fail on someone else's release. setup-go reads go.mod, so CI
+  # and local builds agree by construction. Mirrors `just go-gates`.
+  go:
+    name: Go hook binary (gofumpt + golangci-lint + test + parity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install gofumpt + golangci-lint (pinned)
+        run: |
+          go install mvdan.cc/gofumpt@v0.12.0
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+
+      - name: gofumpt (no file may need reformatting)
+        run: |
+          set -eu
+          unformatted="$("$(go env GOPATH)/bin/gofumpt" -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "gofumpt would reformat:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: golangci-lint
+        run: |
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      - name: go test
+        run: go test ./...
+
+      # Same flags and VERSION source as `just build`, so the binary the replays judge is the one
+      # the recipe produces. The replays exit nonzero on any divergence and pin their pass counts,
+      # so a suite that quietly ran fewer rows fails rather than passing.
+      - name: Build the hook binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(cat VERSION)" -o bin/touchstone-hook ./cmd/touchstone-hook
+
+      - name: Replay the guard-bash suites against the binary
+        run: bash tests/tools/guard-bash-go-parity.sh
+
+      - name: Replay the block-secrets suite against the binary
+        run: bash tests/tools/block-secrets-go-parity.sh
+
   # Hard rule 9 is "never commit secrets". Until this job existed, NOTHING IN CI CHECKED: gitleaks
   # ran only from .pre-commit-config.yaml, at commit time, on a machine where the contributor had
   # run `pre-commit install`. A contributor who never ran it got no secret scanning anywhere, and
@@ -346,7 +400,7 @@ jobs:
   # `needs:` to fail it — a bare `needs:` list does not fail on a skipped or cancelled dependency.
   ci-required:
     name: ci-required
-    needs: [docs, skills, shell, tests, secrets, workflows]
+    needs: [docs, skills, shell, tests, go, secrets, workflows]
     if: always()
     runs-on: ubuntu-latest
     permissions: {} # aggregates results only — no checkout, no token
@@ -355,7 +409,7 @@ jobs:
         env:
           # Enum values only (success/failure/cancelled/skipped) — never attacker-controlled text.
           RESULTS: ${{ join(needs.*.result, ',') }}
-          EXPECTED: 6 # bump when a job is added to `needs:` above; a stale count fails loudly
+          EXPECTED: 7 # bump when a job is added to `needs:` above; a stale count fails loudly
         run: |
           set -f # RESULTS is split on commas below; keep the shell from globbing the fields
           echo "gate results: ${RESULTS:-<empty>}"
