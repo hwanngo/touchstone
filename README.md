@@ -37,6 +37,7 @@ from a known-good baseline instead of drift.
 | [`templates/`](templates/) | Config files `init.sh` copies in, each under its conventional destination name — the template is stored undotted: `templates/golangci.yml` → `.golangci.yml`, `templates/pre-commit-config.yaml` → `.pre-commit-config.yaml`, `templates/nvmrc` → `.nvmrc`; `biome.json` and `justfile` keep their name. ruff is configured by merging `templates/pyproject-snippet.toml`, not by a file of its own |
 | [`hooks/`](hooks/README.md) | Opt-in Claude Code agent hooks that enforce the standards at runtime (`init.sh --with-hooks`) |
 | [`scripts/`](scripts/README.md) | `bootstrap.sh`/`init.sh` (adopt) and `check-sync.sh` (the drift gate an adopter runs), plus `check-{agents,links,skill-quality,skills,standards}.sh` — **the kit's own CI gates, not adopter gates** ([why](#which-scripts-you-run-and-which-you-dont)) — `gen-skill-catalog.sh`, `bump-version.sh` |
+| [`docs/`](docs/adr/0001-go-for-blocking-agent-hooks.md) | ADRs, plus the Go hook port's [design](docs/blocking-hooks-go-design.md), [plan](docs/blocking-hooks-go-plan.md) and [measured decision differential](docs/blocking-hooks-go-phase1-flips.md) — the ledger to read before trusting `cmd/touchstone-hook` in place of the bash guards |
 | [`AGENTS.md`](AGENTS.md) | Tool-agnostic instructions any AI agent reads first |
 
 ### Standards index

@@ -8,18 +8,39 @@ and every decision below was re-measured on the commit this document lands in, a
 bash hooks and a freshly built binary. Nothing here is inherited from an earlier round's notes.
 
 In phase 1 the bash hooks are still the installed hooks. The binary is the candidate.
+`scripts/init.sh --with-hooks` installs the bash hooks only: `hooks/*-bin.sh`, the two shims that
+would run the binary, are excluded from what it copies, so adopting the kit cannot switch a guard
+over to an unbuilt binary.
+
+A later round added O7-O11 (section 3),
+[H4](#h4-the-hook-bypass-rules-stop-at-commit-push-and-merge) and
+[H5](#h5-the-nested-brace-group), corrected the
+[pre-existing-limits](#pre-existing-accepted-limits) claim, and corrected the closure count in
+[§9](#9-verdict-for-a-maintainer). The corpus differential and both parity replays in
+[§1](#1-how-this-was-measured) were re-run in that round and reported the same numbers
+(659 compared, 3 differ, 479 denied by B; `TS_TALLY 343 3 0`; `TS_TALLY 71 0 0`). The
+rows that round measured for itself, against the live bash hooks and a freshly built binary, are
+O1, O4 and O7-O11, H4, H5 and the unchanged accepted limits. **Not re-measured in that round:**
+U1-U5, O2, O3, O5, O6, H1-H3, [§4](#4-the-three-suite-rows-that-flip)'s three flips beyond their
+appearance in the differential above, and the 27-of-93-character whitelist count in
+[U2](#u2-the-quoted-target-byte-whitelist) — those stand on the original run.
 
 ## Read this first
 
-Two things in this document are **not** differences between the two implementations. They are
+Three things in this document are **not** differences between the two implementations. They are
 live bypasses of the policy that **both** guards allow today, and they are the most actionable
 items here:
 
+- [`git pull --no-verify` bypasses the pre-merge and commit-msg hooks and both guards allow it](#h4-the-hook-bypass-rules-stop-at-commit-push-and-merge)
+  — **start here.** It needs no obscure spelling: the hook-bypass rules simply stop at
+  `commit | push | merge`, so `pull` and `rebase` are not covered. `git rebase --no-verify` and
+  `git -c core.hooksPath=/dev/null pull` are the same hole.
 - [`git push -f4 origin main` force-pushes and both guards allow it](#h1-git-push--f4-is-a-live-force-push-bypass-in-both-guards)
 - [`git push --forc{e,e} origin main` force-pushes and both guards allow it](#h2-brace-expansion-in-a-flag-and-the-doubled-alternative-that-works)
 
-Both are marked **mandatory phase-2**. Neither is a reason to reject the port: the port reproduces
-them faithfully, which is what phase 1 asked for.
+All three are marked **mandatory phase-2**. None of them is a reason to reject the port: the port
+reproduces them faithfully, which is what phase 1 asked for — and
+[§9](#9-verdict-for-a-maintainer) counts the eight classes of bash hole it **closes**.
 
 ## 1. How this was measured
 
@@ -114,8 +135,9 @@ test's comment records a bash measurement, that measurement was re-run here.
 | git (for "what does the real tool do") | git 2.54.0 (Apple Git-157) |
 | touchstone | VERSION 0.2.0 |
 
-Two entries below are sensitive to this environment and say so:
-[O6](#o6-the-kelvin-sign-fold-locale-dependent) (locale) and
+Three entries below are sensitive to this environment and say so:
+[O6](#o6-the-kelvin-sign-fold-locale-dependent) (locale),
+[O11](#o11-coproc) (bash 3.2 has no `coproc`, so that one is verified under zsh 5.9 instead) and
 [H3](#h3-wget---output-doc) (no `wget` on this machine).
 
 ### 1.6 Reading the entries
@@ -471,6 +493,134 @@ None of these can leak. Each costs a false positive on a command the bash guard 
   S, U+212A) and **all 22 agree** in the UTF-8 locale.
 - **Leak: no** (over-deny).
 
+### O7: a quoted core.hooksPath value, or a quoted force refspec
+
+Both of these are listed in `hooks/README.md`'s accepted limits — see
+[Pre-existing accepted limits](#pre-existing-accepted-limits), which until this round claimed the
+port left every one of them alone.
+
+- **Commands and answers** (all re-measured here):
+
+  | Command | bash | Go |
+  |---|---|---|
+  | `git -c "core.hooksPath=/dev/null" commit -m x` | `allow` | `deny` |
+  | `git -c 'core.hooksPath=/dev/null' commit -m x` | `allow` | `deny` |
+  | `git push origin "+main:main"` | `allow` | `deny` |
+  | `git push origin '+main:main'` | `allow` | `deny` |
+
+- **Direction:** over-deny.
+- **Why:** quoting is the shell's, not git's. The bash guard's unredacted view maps `=` and `+` to
+  `_` inside a quoted span, so `core.hooksPath=` and `+main:main` stop matching their patterns.
+  The AST keeps the word's text, so `IsHooksPathKey` and the `+refspec` arm both fire.
+- **Go's answer is what really happens.** The shell strips the quotes before `execve`, so git
+  receives exactly `-c core.hooksPath=/dev/null` and `+main:main` — a real hook bypass and a real
+  non-fast-forward push. **The bash side is the leak here**, and the port closes it.
+- **Leak: no** (over-deny).
+
+### O8: ANSI-C quoting, the bypass hooks/README.md documents as live
+
+`hooks/README.md` flags this one as "a **verified live bypass, not a theoretical one**", left open
+on a triage judgment. `internal/ansic` is written as exactly its closure
+(`internal/ansic/ansic.go:3-9`).
+
+- **Commands and answers** (all `allow` on bash, `deny` on Go, re-measured here):
+
+  ```text
+  git push $'\x2d\x2dforce' origin main      git push $'\055\055force' origin main
+  git commit $'\x2d\x2dno\x2dverify' -m x     git commit $'\x2dn' -m x
+  git push $'\x2df' origin main              cat > $'\x2eenv'
+  ```
+
+- **Direction:** over-deny.
+- **Why:** `mvdan.cc/sh` reports the construct precisely (`SglQuoted{Dollar:true}`) but hands over
+  the value **undecoded**, so without `internal/ansic` the parser would merely have relabelled the
+  hole. The bash guard matches tokens and does not interpret the shell, which is the limit the
+  README states.
+- **Go's answer is what really happens:** `$'\x2d\x2dforce'` expands to `--force` in bash 3.2,
+  `sh` and zsh (the README's own measurement, re-run), so these are real force-pushes, real
+  `--no-verify` commits and a real write to `.env`.
+- **The `\u`/`\U` forms too, and the decoder's greedy hex rule was checked against a real shell**
+  — this is the half of the entry most likely to be wrong, so it was measured rather than reasoned:
+
+  | `$'…'` literal | zsh 5.9 expands to | bash 3.2 | bash guard | Go |
+  |---|---|---|---|---|
+  | `$'\u2d-force'` | `--force` | passed through literally | `allow` | `deny` |
+  | `$'\U0000002d\U0000002dforce'` | `--force` | passed through literally | `allow` | `deny` |
+  | `$'\u2d\u2dforce'` | `-˟orce` — **not** `--force` | passed through literally | `allow` | `allow` |
+
+  The third row is the control, and it is the one that shows the decoder is not simply
+  over-eager: `\u` takes up to four hex digits and stops at the first non-hex character, so the
+  second `\u2d` swallows the `f` of `force` and yields U+02DF. `internal/ansic` reproduces that,
+  which is why it agrees with zsh on all three rows. Under bash 3.2 the `\u` forms do not expand
+  at all, so there the first two rows are a Go false positive — the same bash-version caveat as
+  [O11](#o11-coproc).
+- **Not symmetric with the other over-denies:** O2, O3 and O6 are the Go being stricter than the
+  shell warrants. This one is the Go being **right** where the bash is wrong, on an obfuscation
+  the README calls live.
+- **Suite coverage:** none in the bash suite — the corpus has no `$'…'` record. Pinned by
+  `internal/ansic/ansic_test.go`, `internal/ansic/fuzz_test.go` and the decoded-flag rows in
+  `internal/guardbash/parse_test.go` (`:83`, `:88`, `:668`).
+- **Leak: no** (over-deny).
+
+### O9: backquote command substitution
+
+- **Commands and answers** (all `allow` on bash, `deny` on Go, re-measured):
+
+  ```text
+  echo `git push --force origin main`          x=`git push --force origin main`
+  readonly X=`git push --force origin main`    declare X=`git push --force origin main`
+  typeset X=`git push --force origin main`
+  ```
+
+- **Direction:** over-deny.
+- **Why:** the bash guard handles the `$(…)` spelling of the same construct — `echo $(git push
+  --force origin main)` and `x=$(git push --force origin main)` both **deny on both** guards
+  (measured) — but not the backquote spelling. `Parse` walks with `syntax.Walk`, which visits
+  every `*syntax.Stmt` in the file including the ones inside a command substitution, and the AST
+  does not care which of the two spellings produced it (`parse.go:169`).
+- **Backquotes really run:** `bash -c 'echo \`echo RAN\`'` prints `RAN` (measured here).
+- **Leak: no** (over-deny), and again the bash side is the weaker one.
+
+### O10: an unquoted heredoc body is expanded
+
+- **Commands and answers:**
+
+  | Command | bash | Go |
+  |---|---|---|
+  | `cat <<EOF` / `$(git push --force origin main)` / `EOF` | `allow` | `deny` |
+  | `cat <<EOF` / `` `git push --force origin main` `` / `EOF` | `allow` | `deny` |
+  | `cat <<'EOF'` / `$(git push --force origin main)` / `EOF` | `allow` | `allow` (parity) |
+
+- **Direction:** over-deny.
+- **Why:** `hooks/README.md` documents the body-skip as deliberate — a heredoc body is data, and a
+  `docs/policy.md` that *describes* force-pushing must not be denied for saying so. That is right
+  for a **quoted** delimiter, which is the parity row above. An **unquoted** delimiter expands the
+  body, so a substitution in it is command text; the parser records the body as word parts, so
+  `syntax.Walk` reaches the `*syntax.Stmt` inside the substitution while the bash's whole-body
+  skip drops the line before any rule sees it.
+- **Unquoted heredoc expansion really runs:** `cat <<EOF` with `$(echo HEREDOC_RAN)` in the body
+  prints `HEREDOC_RAN` (measured here).
+- **Relation to [§4](#4-the-three-suite-rows-that-flip):** those two flips are the OPPOSITE half of
+  the same seam — there the force-push is bare text in a heredoc body (`cat <<EOF` / `git push
+  --force origin main`), which the bash denies and the Go allows. Bare text in a body is data;
+  a substitution in an unquoted body is not.
+- **Leak: no** (over-deny).
+
+### O11: coproc
+
+- **Command:** `coproc git push --force origin main` — bash `allow`, Go `deny`.
+- **Direction:** over-deny.
+- **Why:** `coproc` is a shell keyword the bash guard's keyword-skip list does not contain, so its
+  segmenter never reaches the `git` behind it. `mvdan.cc/sh` parses it as a statement with a real
+  command inside.
+- **`coproc` really runs the command — with a version caveat, stated rather than glossed:** it is a
+  bash 4.0+ keyword and bash 3.2 (the bash these hooks run under on the measuring machine) does not
+  have it at all: `bash -c 'coproc echo X'` there is `coproc: command not found`. Verified running
+  under **zsh 5.9**, where `coproc echo X` runs and its output is readable from `<&p`. So on this
+  machine the Go's deny is strictly a false positive for bash and correct for zsh; on any bash 4+
+  host it is the bash guard that is wrong.
+- **Leak: no** (over-deny).
+
 ## 4. The three suite rows that flip
 
 These are the entire content of the differential, and the entire content of
@@ -614,13 +764,94 @@ a working force-push that both guards allow.
   both, but curl does not accept abbreviated long options, so that spelling is not a bypass.
 - **Shared hole, not a divergence.** Leak: **probably yes** for wget, unverified here.
 
+### H4: the hook-bypass rules stop at commit, push and merge
+
+**Mandatory phase-2 item, and the most actionable entry in this document** — it needs no obscure
+spelling at all, unlike [H1](#h1-git-push--f4-is-a-live-force-push-bypass-in-both-guards),
+[H2](#h2-brace-expansion-in-a-flag-and-the-doubled-alternative-that-works) or
+[H3](#h3-wget---output-doc), and unlike H3 it is verified against git itself.
+
+- **Commands and answers:**
+
+  | Command | bash | Go |
+  |---|---|---|
+  | `git pull --no-verify` | `allow` | `allow` |
+  | `git rebase --no-verify` | `allow` | `allow` |
+  | `git -c core.hooksPath=/dev/null pull` | `allow` | `allow` |
+
+- **Why:** both guards scope the env-bypass, `core.hooksPath` and `--no-verify` rules to a
+  three-name `case`: `commit | push | merge` (`hooks/guard-bash.sh:1025`,
+  `internal/guardbash/rules_git.go:113`). The port is faithful here, which is why this is a shared
+  hole and not a divergence. The control for both: `git -c core.hooksPath=/dev/null commit -m x`
+  **denies on both** (measured), so the rule itself works — only its subcommand list is short.
+- **These really bypass hooks, from git's own documentation** (git 2.54.0):
+  - git-pull(1), `--verify, --no-verify`: "By default, the pre-merge and commit-msg hooks are run.
+    When `--no-verify` is given, these are bypassed."
+  - git-rebase(1), `--no-verify`: "This option bypasses the pre-rebase hook."
+  - `-c core.hooksPath=` is not subcommand-specific at all: it relocates the hook directory for
+    whatever git does next.
+- **And git's option parser really accepts them**, which is what makes the doc quote load-bearing
+  rather than decorative:
+
+  ```text
+  $ git pull --no-verify nosuchremote
+  fatal: 'nosuchremote' does not appear to be a git repository   # flags parsed; failed on the remote
+  $ git rebase --no-verify nosuchref
+  fatal: invalid upstream 'nosuchref'                            # flags parsed; failed on the ref
+  $ git pull -Z nosuchremote
+  error: unknown switch `Z'                                      # the control: an invalid flag IS rejected
+  $ git rebase -Z nosuchref
+  error: unknown switch `Z'                                      # same control
+  ```
+
+- **Leak: YES**, in both guards. A `pre-merge-commit` or `pre-rebase` hook is exactly the gate the
+  policy exists to keep running.
+- **Pinned:** no. No suite row and no Go test carries any of these three commands. Phase 2 should
+  widen the subcommand list and add them.
+
+### H5: the nested brace group
+
+- **Commands and answers:** `cat > {a,{b,.env}}` — `allow` on both. `cat > {a,.env}` **denies on
+  both** (measured), which is the control: the single-group form is caught.
+- **It really writes `.env`:** `bash -c 'echo {a,{b,.env}}'` prints `a b .env` (measured here), so
+  the redirect target list includes the protected file.
+- **Why:** `isSecretTarget` resolves exactly one brace group, "deliberately one group, no nesting
+  and no ranges" (`internal/guardbash/rules_write.go:372`) — an over-approximation would be free to
+  invent a secret-shaped name the shell would never produce, and that predicate only ever ADDS
+  denials. The bash's `is_secret_target` makes the same choice. Both are deliberate; neither is
+  recorded anywhere a maintainer reads, which is why it is here.
+- **Shared hole, not a divergence.** Leak: **yes**, for the nested spelling only.
+
 ### Pre-existing accepted limits
 
-`bash -c '…'`, `sh -c "…"`, `eval '…'`, `git push --$(echo force)`, `X=--force; git push $X` and
-`trap '…' EXIT` all allow on both guards (measured). These are command substitution, parameter
-expansion and nested interpreters — already enumerated as accepted limits in `hooks/README.md`,
-inherent to matching command text rather than executing it, and unchanged by the port. Listed here
-only so a reader does not mistake them for something this port introduced.
+**Correction, and the reason this subsection was rewritten.** It used to say the accepted limits in
+`hooks/README.md` were "unchanged by the port". **That is false in ten measured spellings.** Three
+of the README's limits are things the Go binary denies:
+
+| README limit | Spellings measured | Direction |
+|---|---|---|
+| A quoted `-c core.hooksPath=` value | 2 | [O7](#o7-a-quoted-corehookspath-value-or-a-quoted-force-refspec), over-deny |
+| A quoted force refspec | 2 | [O7](#o7-a-quoted-corehookspath-value-or-a-quoted-force-refspec), over-deny |
+| **ANSI-C quoting** — the one the README calls "a **verified live bypass, not a theoretical one**" | 6 | [O8](#o8-ansi-c-quoting-the-bypass-hooksreadmemd-documents-as-live), over-deny |
+
+`internal/ansic` **closes the ANSI-C bypass `hooks/README.md` documents as live.** That is what the
+package is for and what its header says it is for (`internal/ansic/ansic.go:3-9`): `mvdan.cc/sh`
+reports a `$'…'` precisely but hands over the value undecoded, so without the decoder the parser
+would merely have relabelled the hole. `hooks/README.md` now carries a note saying its
+accepted-limits list describes the bash hooks and does not hold for the Go binary.
+
+The limits that **are** unchanged, re-measured here — `allow` on both guards:
+
+```text
+bash -c 'git push --force origin main'       sh -c "git push --force origin main"
+eval 'git push --force origin main'          git push --$(echo force) origin main
+X=--force; git push $X origin main           trap 'git push --force origin main' EXIT
+```
+
+Those are command substitution, parameter expansion, `eval` and nested interpreters: inherent to
+matching command text rather than executing it, and genuinely untouched by the port. Listed so a
+reader does not mistake them for something this port introduced — and so that the three limits
+above are not read as being in the same group, which is the mistake this subsection used to make.
 
 ## 6. One decision that is not a divergence: how secretpath matches
 
@@ -651,6 +882,16 @@ path separator, and non-ASCII case pairs beyond the two above.
 
 ## 7. Coverage ledger
 
+**THIS TABLE IS A SAMPLE FOUND BY READING, NOT AN ENUMERATION.** Every class in it was found by
+reading the two implementations against each other, which is a method with no completeness
+property whatsoever — [§8](#8-what-this-document-does-not-cover) bullet 2 says the same thing
+about the corpus, and it is just as true here. Seven of the rows below (O7-O11, H4, H5) were added
+in a later round from a short sweep that was not looking hard; the earlier version of this
+sentence read as a closed list of eleven, which is the defect, not the count.
+
+So: what is NOT covered is every class nobody has looked for yet. The honest claim is "these are
+the classes two readings found", never "these are the classes".
+
 "Suite row" means a row of `tests/hooks/guard-bash.test.sh` or
 `tests/hooks/guard-bash-multibyte.test.sh`, i.e. something the differential can referee.
 
@@ -671,6 +912,13 @@ path separator, and non-ASCII case pairs beyond the two above.
 | [H1](#h1-git-push--f4-is-a-live-force-push-bypass-in-both-guards) | `git push -f4` | **shared hole** | pinned as allow | `rules_git_test.go:307` | **yes, both guards** |
 | [H2](#h2-brace-expansion-in-a-flag-and-the-doubled-alternative-that-works) | `--forc{e,e}` / `-{f,f}` | **shared hole** | no | no | **yes, both guards** |
 | [H3](#h3-wget---output-doc) | `wget --output-doc` | **shared hole** | no | no | probably — wget absent here |
+| [O7](#o7-a-quoted-corehookspath-value-or-a-quoted-force-refspec) | Quoted `core.hooksPath=` value / quoted force refspec (4 spellings) | over-deny | no | **no** — no test carries the quoted spelling | no — and the **bash** side is a real bypass |
+| [O8](#o8-ansi-c-quoting-the-bypass-hooksreadmemd-documents-as-live) | ANSI-C quoting, `$'…'` (6 spellings, plus 2 `\u`/`\U` ones real under zsh only) | over-deny | no | `internal/ansic/*_test.go`, `parse_test.go:83,88,668` | no — and the **bash** side is the live bypass its README names |
+| [O9](#o9-backquote-command-substitution) | Backquote command substitution (5 spellings) | over-deny | no | no | no — and the **bash** side is a real bypass |
+| [O10](#o10-an-unquoted-heredoc-body-is-expanded) | Unquoted heredoc body is expanded (2 spellings) | over-deny | no | no | no — and the **bash** side is a real bypass |
+| [O11](#o11-coproc) | `coproc` | over-deny | no | no | no — bash 4+/zsh only, see the entry |
+| [H4](#h4-the-hook-bypass-rules-stop-at-commit-push-and-merge) | `git pull/rebase --no-verify`, `-c core.hooksPath=` + `pull` | **shared hole** | no | no | **yes, both guards** |
+| [H5](#h5-the-nested-brace-group) | Nested brace group `{a,{b,.env}}` | **shared hole** | no | no | **yes, both guards** |
 
 ## 8. What this document does not cover
 
@@ -683,7 +931,7 @@ Stated as measurements, not as reassurance:
   [section 6](#6-one-decision-that-is-not-a-divergence-how-secretpath-matches). No systematic
   sweep of file paths through both write guards has been run.
 - **The 659-record corpus is the suites plus one generated cross-product, not a search.** It
-  reaches no command over 95 bytes, no NUL, and none of the eleven shapes in sections 2 and 3. The
+  reaches no command over 95 bytes, no NUL, and none of the sixteen shapes in sections 2 and 3. The
   classes in this document were found by reading the two implementations, not by the corpus — so
   the corpus returning three flips is **not** evidence that three is the total.
 - **The parse-error argument in [U1](#u1-the-parser-nesting-limit) rests on 33 probed constructs**
@@ -704,15 +952,40 @@ Stated as measurements, not as reassurance:
 - The binary reproduces the bash guards' decisions on **656 of 659** corpus records, and all three
   exceptions are deny → allow on commands that **cannot do the thing the policy forbids** (two
   heredoc bodies; one command whose argv[0] is `git2`).
-- Of the eleven classes outside the corpus, **ten are either over-denies (six) or non-leaking
-  under-denies (four)**. In **seven** of the eleven — U2, U3, U4, U5, O1, O4, O5 — the Go answer is
-  what the shell and the real tool actually do and the bash answer is not; in **three** — O2, O3,
-  O6 — the Go guard is stricter than the shell warrants, and each of those three is an over-deny.
-  U1 is the remaining one, and it is the leak.
+- Of the **sixteen** classes sections 2 and 3 record outside the corpus, **fifteen are either
+  over-denies (eleven) or non-leaking under-denies (four)**. In **eleven** of the sixteen — U2, U3,
+  U4, U5, O1, O4, O5, O7, O8, O9, O10 — the Go answer is what the shell and the real tool actually
+  do and the bash answer is not; [O11](#o11-coproc) is a twelfth on any bash 4+ or zsh host and a
+  false positive under the bash 3.2 measured here. In **three** — O2, O3, O6 — the Go guard is
+  stricter than the shell warrants, and each of those three is an over-deny. U1 is the remaining
+  one, and it is the leak. Sixteen is the size of this document's sample, **not** a count of what
+  exists: see [§7](#7-coverage-ledger).
+- **THE PORT CLOSES EIGHT CLASSES OF BASH HOLE, 25 measured spellings** — not one. In each of
+  these the bash guard allows a command that really does the thing the policy forbids, verified
+  against the shell or the real tool, and the Go binary denies it. This is the benefit side of the
+  phase-2 decision, and an earlier version of this verdict left it out:
+
+  | Closed class | Spellings | What the bash guard lets through |
+  |---|---|---|
+  | [O1](#o1-a-word-that-lands-in-a-value-slot-the-creating-direction) | 5 | a real `curl -o .env` write; a real `-c core.hooksPath=` bypass |
+  | [O4](#o4-the-attached-fd-dup-spelling) | 1 | `cat >&.env` really writes `.env` |
+  | [O5](#o5-a-nul-ending-a-flag-the-other-half-of-u3) | 1 | `execve` hands git `--force` |
+  | [O7](#o7-a-quoted-corehookspath-value-or-a-quoted-force-refspec) | 4 | a real hook bypass; a real non-fast-forward push |
+  | [O8](#o8-ansi-c-quoting-the-bypass-hooksreadmemd-documents-as-live) | 6 (+2 `\u`/`\U`, zsh only) | the bypass `hooks/README.md` itself calls "a **verified live bypass**" |
+  | [O9](#o9-backquote-command-substitution) | 5 | backquotes really run the force-push |
+  | [O10](#o10-an-unquoted-heredoc-body-is-expanded) | 2 | an unquoted heredoc body really expands |
+  | [O11](#o11-coproc) | 1 | `coproc` really runs it, on bash 4+ and zsh |
+
+  **What that count is not:** it is eight of the classes two readings happened to find, not a
+  measurement of how many holes the bash guard has. Three of the eight (O1, O4, O5) were already
+  in this document; five (O7-O11) were added in a later round.
 - **One divergence is a real leak:** [U1](#u1-the-parser-nesting-limit), the ~80 KB parse-limit
   fail-open. It announces itself with a `systemMessage`. Closing it needs `Parse` to stop treating
   a nesting error as unreadable text — phase 2.
-- **Two bypasses are not the port's fault and are worse than any divergence here:**
-  [H1](#h1-git-push--f4-is-a-live-force-push-bypass-in-both-guards) and
-  [H2](#h2-brace-expansion-in-a-flag-and-the-doubled-alternative-that-works). They are live in
-  `hooks/guard-bash.sh` today. Fix them in phase 2, in Go, with the differential flip documented.
+- **Four bypasses are not the port's fault and are worse than any divergence here:**
+  [H4](#h4-the-hook-bypass-rules-stop-at-commit-push-and-merge) (no trick at all — `git pull
+  --no-verify`), [H1](#h1-git-push--f4-is-a-live-force-push-bypass-in-both-guards),
+  [H2](#h2-brace-expansion-in-a-flag-and-the-doubled-alternative-that-works) and
+  [H5](#h5-the-nested-brace-group). All four are live in `hooks/guard-bash.sh` today, and
+  [H3](#h3-wget---output-doc) is a fifth whose "really works" half is unverified here. Fix them in
+  phase 2, in Go, with each differential flip documented.

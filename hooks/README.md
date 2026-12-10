@@ -212,6 +212,19 @@ assignments, expanding substitutions, recursing into nested interpreters) rather
 tokens, which is a different, much larger guard than this one. These are fail-open advisory
 guards, not a sandbox — `pre-commit` and branch protection are the enforcing layers.
 
+> **These limits describe the bash hooks, and three of them do not hold for the Go binary.**
+> `cmd/touchstone-hook` parses the command instead of matching its text, and it **denies** the
+> quoted `-c core.hooksPath=` value, the quoted force refspec, and the ANSI-C spellings named
+> above — all six measured: `$'\x2d\x2dforce'`, `$'\055\055force'`, `$'\x2d\x2dno\x2dverify'`,
+> `$'\x2dn'`, `$'\x2df'` and `> $'\x2eenv'`. `internal/ansic` exists precisely to close the bypass
+> this list calls "a verified live bypass". Ten spellings in all were measured, bash `allow`
+> against Go `deny`, in
+> [the decision differential](../docs/blocking-hooks-go-phase1-flips.md#pre-existing-accepted-limits).
+> The limits that **do** carry over unchanged are command substitution, parameter expansion,
+> `eval` and nested interpreters (also measured). In phase 1 the hooks installed by
+> `scripts/init.sh --with-hooks` are these bash ones, so the list above is what is running — but
+> do not read it as a property of the Go port.
+
 ### What the Write guard denies, and what it deliberately does not
 
 `block-secrets.sh` denies a write whose **path** is in the `.env` family above, and a write whose
@@ -242,6 +255,23 @@ Its stated limits:
 - **Templating suffixes are not stripped**, so `secrets/db.env.j2` allows. A `.j2`/`.tpl`/`.tmpl`
   file is a template meant to be committed — the same reason `*.example.*` is allowlisted — and
   stripping the suffix would deny ordinary template work.
+
+## The Go port of the two blocking guards
+
+The two `PreToolUse` guards above have been ported to one Go binary, `cmd/touchstone-hook`, which
+parses the command with `mvdan.cc/sh` instead of matching its text. **In phase 1 the bash hooks
+are still the installed hooks** and the binary is the candidate: `scripts/init.sh --with-hooks`
+installs `guard-bash.sh` and `block-secrets.sh`, not the `*-bin.sh` shims. Four documents, in the
+order a maintainer needs them:
+
+| Document | Read it for |
+|---|---|
+| [**docs/blocking-hooks-go-phase1-flips.md**](../docs/blocking-hooks-go-phase1-flips.md) | **The decision differential — the ledger to read before trusting the binary.** Every measured divergence, the shared bypasses both guards have, and what the port closes. |
+| [docs/adr/0001-go-for-blocking-agent-hooks.md](../docs/adr/0001-go-for-blocking-agent-hooks.md) | Why Go, why one binary, and where it is installed (`.claude/hooks/bin/`) |
+| [docs/blocking-hooks-go-design.md](../docs/blocking-hooks-go-design.md) | The design: the package boundaries and the parity contract |
+| [docs/blocking-hooks-go-plan.md](../docs/blocking-hooks-go-plan.md) | The implementation plan the port was built from |
+
+Build it with `just build`; `just go-gates` runs its lint, tests and both parity replays.
 
 ## Install
 
