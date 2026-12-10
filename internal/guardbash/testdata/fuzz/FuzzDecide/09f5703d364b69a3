@@ -1,0 +1,2 @@
+go test fuzz v1
+string("while (( i<<1 < 100 )); do i=$((i+1)); done\ngit push --force origin main")

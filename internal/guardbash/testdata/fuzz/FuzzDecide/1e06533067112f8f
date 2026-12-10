@@ -1,0 +1,2 @@
+go test fuzz v1
+string("if (( 1<<2 )); then echo hi; fi\ngit push --force origin main")

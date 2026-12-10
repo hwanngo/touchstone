@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cat <<EOF > docs/policy.md\ngit commit --no-verify is banned here\nEOF")

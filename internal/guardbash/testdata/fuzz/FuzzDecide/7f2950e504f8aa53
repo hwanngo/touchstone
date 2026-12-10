@@ -1,0 +1,2 @@
+go test fuzz v1
+string("a=(1 2)\ncat <<EOF > docs/p.md\ngit push --force is banned here\nEOF")

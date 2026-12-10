@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git log -n 5 && git commit -m x")

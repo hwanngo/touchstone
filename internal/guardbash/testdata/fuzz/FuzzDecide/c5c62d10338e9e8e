@@ -1,0 +1,2 @@
+go test fuzz v1
+string("echo env git push --force origin main")

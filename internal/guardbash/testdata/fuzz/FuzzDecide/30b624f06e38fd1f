@@ -1,0 +1,2 @@
+go test fuzz v1
+string("case 1 in 1) git push --force origin main;; esac")

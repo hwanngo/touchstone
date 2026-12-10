@@ -1,0 +1,2 @@
+go test fuzz v1
+string("mask=$((1<<8))\ngit commit --no-verify -m x")

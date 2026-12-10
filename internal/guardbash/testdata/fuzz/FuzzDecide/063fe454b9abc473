@@ -1,0 +1,2 @@
+go test fuzz v1
+string("./bin/git commit -m \"docs: explain why --no-verify is banned\"")

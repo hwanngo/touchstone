@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git merge --no-verify-signatures topic")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git -c core.pager=cat commit -m x")

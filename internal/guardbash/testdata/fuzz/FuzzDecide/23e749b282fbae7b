@@ -1,0 +1,2 @@
+go test fuzz v1
+string("mv secrets.txt ${HOME}/.env")

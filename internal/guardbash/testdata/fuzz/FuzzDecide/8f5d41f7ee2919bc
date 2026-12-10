@@ -1,0 +1,2 @@
+go test fuzz v1
+string("wget --output-document .env https://x/y")

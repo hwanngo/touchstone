@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cmd&>x git push origin main")

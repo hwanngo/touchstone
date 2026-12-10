@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git push $'\\x2d\\x2dforce' origin main")

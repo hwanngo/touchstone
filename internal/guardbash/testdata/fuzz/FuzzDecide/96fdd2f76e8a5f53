@@ -1,0 +1,2 @@
+go test fuzz v1
+string("wget --output-document=README.md https://x/y")

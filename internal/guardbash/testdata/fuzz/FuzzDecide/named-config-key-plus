@@ -1,0 +1,2 @@
+go test fuzz v1
+string("GIT_CONFIG_KEY_0+=core.hooksPath git commit -m x")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("curl --output=.env https://x/y")

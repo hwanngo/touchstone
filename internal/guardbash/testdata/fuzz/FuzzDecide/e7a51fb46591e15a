@@ -1,0 +1,2 @@
+go test fuzz v1
+string("timeout 60 bash -c \"git push --force origin main\"")

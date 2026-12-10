@@ -1,0 +1,2 @@
+go test fuzz v1
+string("command -p git push --force origin main")

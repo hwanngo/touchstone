@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git --config-env=core.hooksPath=HP commit -m x")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("toybox cp secrets.txt .env")

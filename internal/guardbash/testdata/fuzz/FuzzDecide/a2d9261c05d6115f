@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git -c Core.HooksPath=/dev/null push origin main")

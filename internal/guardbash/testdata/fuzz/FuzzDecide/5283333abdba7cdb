@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git mv old.env new.env")

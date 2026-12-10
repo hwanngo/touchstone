@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cat <<-'EOF' > docs/policy.md\n\tgit push --force is banned here\n\tEOF")

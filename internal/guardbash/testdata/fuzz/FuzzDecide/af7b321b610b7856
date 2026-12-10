@@ -1,0 +1,2 @@
+go test fuzz v1
+string("until false; do git push --force origin main; done")

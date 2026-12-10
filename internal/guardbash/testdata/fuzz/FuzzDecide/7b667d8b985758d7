@@ -1,0 +1,2 @@
+go test fuzz v1
+string("scp file.txt user@host:.env")

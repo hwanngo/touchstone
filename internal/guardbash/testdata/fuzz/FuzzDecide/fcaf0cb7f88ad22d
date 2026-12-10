@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cat <<'EOF' > docs/p.md\ndoc line\nEOF\ngit push --force origin main")

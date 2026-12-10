@@ -1,0 +1,2 @@
+go test fuzz v1
+string("docker compose -f compose.yml up -d && git push origin main")

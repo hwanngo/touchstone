@@ -1,0 +1,2 @@
+go test fuzz v1
+string("echo 'x << EOF'\ngit commit --no-verify -m x")

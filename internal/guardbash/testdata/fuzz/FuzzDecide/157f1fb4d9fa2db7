@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git -ccore.hookspath=/dev/null commit -m x")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("make -f Makefile.ci && git push origin main")

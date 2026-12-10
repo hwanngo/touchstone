@@ -1,0 +1,2 @@
+go test fuzz v1
+string("head -n 5 CHANGELOG.md && git commit -m x")

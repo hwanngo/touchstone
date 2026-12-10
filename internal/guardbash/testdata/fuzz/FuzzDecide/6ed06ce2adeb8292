@@ -1,0 +1,2 @@
+go test fuzz v1
+string("cat <<A <<B > docs/p.md\ngit push --force\nA\ngit commit --no-verify\nB")

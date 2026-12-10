@@ -1,0 +1,2 @@
+go test fuzz v1
+string("dd if=secrets.txt of=.env")

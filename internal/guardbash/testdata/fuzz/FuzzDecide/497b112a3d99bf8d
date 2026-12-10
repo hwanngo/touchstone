@@ -1,0 +1,2 @@
+go test fuzz v1
+string("curl -sf https://example.test/health && git push origin main")

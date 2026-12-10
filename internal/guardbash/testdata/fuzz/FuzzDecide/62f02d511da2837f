@@ -1,0 +1,2 @@
+go test fuzz v1
+string("git commit -m \"mention .env in commit message\"")

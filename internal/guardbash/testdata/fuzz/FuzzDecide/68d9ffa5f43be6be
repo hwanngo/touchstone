@@ -1,0 +1,2 @@
+go test fuzz v1
+string("HUSKY_SKIP_HOOKS=1 npm test")

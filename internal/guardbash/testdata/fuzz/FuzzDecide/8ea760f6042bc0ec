@@ -1,0 +1,2 @@
+go test fuzz v1
+string("ln -sf ../node_modules/.bin/eslint bin/eslint")
