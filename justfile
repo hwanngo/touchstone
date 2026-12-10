@@ -5,9 +5,42 @@ set shell := ["bash", "-uc"]
 
 default: ci
 
+# install the git hooks and fetch Go modules (collaboration.md §5)
+setup:
+    pre-commit install
+    if command -v go >/dev/null 2>&1; then go mod download; else echo "skip: go not installed"; fi
+
+# format the Go and shell sources in place
+fmt:
+    gofumpt -w cmd internal
+    find hooks scripts templates tests -name '*.sh' -print0 | xargs -0 shfmt -w -i 2
+
+# build the Go hook binary to bin/touchstone-hook (version from VERSION)
+build:
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(cat VERSION)" -o bin/touchstone-hook ./cmd/touchstone-hook
+
+# `test` stays bash-only so it runs without a Go toolchain; the Go gates are `go-gates`.
+
 # run the bash test suite
 test:
     bash tests/run.sh
+
+# `go-gates` needs go, gofumpt and golangci-lint on PATH and FAILS (never skips) when one is
+# absent: a skipped parity replay is a parity claim nothing checks.
+
+# gofumpt, golangci-lint, go test, then both parity replays on a fresh build
+go-gates: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for t in go gofumpt golangci-lint; do
+      command -v "$t" >/dev/null 2>&1 || { echo "go-gates: $t is not installed" >&2; exit 1; }
+    done
+    unformatted="$(gofumpt -l .)"
+    if [ -n "$unformatted" ]; then echo "gofumpt would change:" >&2; echo "$unformatted" >&2; exit 1; fi
+    golangci-lint run ./...
+    go test ./...
+    bash tests/tools/guard-bash-go-parity.sh
+    bash tests/tools/block-secrets-go-parity.sh
 
 # shell + markdown lint
 lint:
@@ -25,7 +58,7 @@ gates:
     bash scripts/check-evals.sh
     bash scripts/check-sync.sh
 
-ci: lint test gates
+ci: lint test gates go-gates
 
 # NOT part of `just ci`: it needs a model call, so it is neither hermetic nor offline.
 # Evaluate an agent against an eval case; see evals/README.md.

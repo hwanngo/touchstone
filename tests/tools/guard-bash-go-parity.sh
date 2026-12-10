@@ -5,7 +5,7 @@
 # Run it after any change to internal/guardbash or cmd/touchstone-hook:
 #   go build -o bin/touchstone-hook ./cmd/touchstone-hook && bash tests/tools/guard-bash-go-parity.sh
 #
-# NOT part of `just ci` and deliberately not a tests/**/*.test.sh: it needs a built Go binary,
+# Run by `just go-gates` (and the CI `go` job); deliberately not a tests/**/*.test.sh: it needs a built Go binary,
 # and the bash suites it drives are already in `just test` against the bash hooks, which is the
 # differential baseline those hooks exist to be.
 #
