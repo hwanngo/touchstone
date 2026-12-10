@@ -164,6 +164,29 @@ func TestGuardBashSubcommandIsRouted(t *testing.T) {
 	}
 }
 
+// THE ONE SILENT ALLOW THE WHOLE-BRANCH REVIEW FOUND, pinned end to end rather than only at the
+// codec. Two JSON values on stdin: the bash hook reads both (`jq -r` prints one line per value in
+// its input) and denies the force-push in the second; this binary used to decode the first value,
+// ignore the rest, and allow with COMPLETELY EMPTY STDOUT — no notice, nothing to show a guard had
+// been switched off. A codec-level test would not catch a regression here on its own, because the
+// failure was the absence of output from the whole subcommand.
+func TestBashSecondValueInTheStreamStillDecides(t *testing.T) {
+	payload := `{"tool_name":"Bash","tool_input":{"command":"echo a"}}` +
+		`{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}`
+	if got := bashGuard(payload); got != bashDenyEnvelope {
+		t.Fatalf("second value in the stream must still deny:\n got: %q\nwant: %q", got, bashDenyEnvelope)
+	}
+}
+
+// The same hole in the write guard, and the sibling-field half of it: an ill-typed `edits` is a
+// field this payload's rule never reads, and it used to fail the whole decode and switch the
+// guard off for a `.env` write the bash hook denies.
+func TestWriteGuardIgnoresAnIllTypedSiblingField(t *testing.T) {
+	if got := guard(`{"tool_name":"MultiEdit","tool_input":{"file_path":".env","edits":{}}}`); got != denyEnvelope {
+		t.Fatalf("deny envelope changed:\n got: %s\nwant: %s", got, denyEnvelope)
+	}
+}
+
 // A PANIC MUST BECOME AN ALLOW PLUS A NOTICE, never a crash and never a deny. A crashed hook
 // writes a Go traceback to stderr and exits non-zero, which Claude Code reads as a broken hook —
 // so the user's tool call is blocked by a guard that never decided anything. The notice is the

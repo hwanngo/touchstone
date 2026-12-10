@@ -35,7 +35,7 @@ const std = "standards"
 // is a Write's .content (or an Edit's .new_string, or a NotebookEdit's .new_source); two are one
 // MultiEdit call's .edits[].new_string, which is the shape a reassembled header needs.
 func payload(path string, content []string) hookio.Payload {
-	return hookio.Payload{ToolName: "Write", FilePath: path, Content: content}
+	return hookio.Payload{FilePath: path, Content: content}
 }
 
 // mustDeny asserts a deny and returns the reason, so a caller can assert WHICH rule fired.

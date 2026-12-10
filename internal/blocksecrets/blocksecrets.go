@@ -50,12 +50,12 @@ var fixtureDirs = []string{"/fixtures/", "/testdata/", "/test-fixtures/", "/__fi
 // Two rules, in this order. The secret-PATH rule runs first and has its own message: a
 // `tests/fixtures/.env` must be reported as a secret file, not as a key in content.
 //
-// The by-value Payload is the signature the hook port's plan publishes, and hugeParam is a
-// performance hint: this runs once per tool invocation, where copying 88 bytes is not a cost
-// worth distorting an interface for. (It is NOT an immutability guarantee — Payload.Content is a
-// slice, so the copy shares its backing array with the caller.)
-//
-//nolint:gocritic // hugeParam: see above; the signature is fixed by the plan and the copy is free here.
+// The by-value Payload is the signature the hook port's plan publishes. It used to need a
+// `//nolint:gocritic` for hugeParam at 88 bytes; dropping the unread ToolName field took it to 72
+// and gocritic stopped reporting it, so the directive went too (nolintlint fails an unused one).
+// Either way this runs once per tool invocation, where the copy is not a cost worth distorting an
+// interface for — and it is NOT an immutability guarantee, since Payload.Content is a slice whose
+// backing array the copy shares with the caller.
 func Decide(p hookio.Payload, std string) (string, bool) {
 	// `.tool_input.file_path // .tool_input.notebook_path`: NotebookEdit carries the path under
 	// its own key, and a notebook is as writable a place for a key as any source file.
