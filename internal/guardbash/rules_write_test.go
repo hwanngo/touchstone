@@ -200,16 +200,22 @@ func TestTeeCpMvInstallRsyncLnDeny(t *testing.T) {
 		// assignment (which the AST reports on Assigns, or — behind a wrapper — as an
 		// ordinary argv word), and the fixed keyword/wrapper set. Every row measured deny.
 		//
-		// ONE ROW PER NAME THAT CAN REACH Args[0], because a name in the set with no deny row
-		// behind it can be deleted silently. Ten of the bash's 25 names can arrive as a command
-		// word — the seven wrappers, plus `builtin`, `exec` and `eval`, which are not shell
-		// grammar — and all ten are below. The other fifteen cannot: syntax.Walk unwraps `if`,
-		// `!`, `while`, `for`, `case`, `time` and their friends into their own node types, so no
-		// row here can pin them and they are carried for the bash's list to read whole.
+		// ONE ROW PER NAME IN THE SET — all 25 — because a name with no deny row behind it can be
+		// deleted silently, and the set is the whole of `commandWord`'s reach.
 		//
-		// `time cp secrets.txt .env` is in the list for the decision, not as a pin: it denies on
-		// the live hook and here, but through *syntax.TimeClause — Args is already
-		// `[cp secrets.txt .env]` (measured) — so deleting `time` from the set leaves it green.
+		// Ten names arrive as a command word on their own: the seven wrappers, plus `builtin`,
+		// `exec` and `eval`, which are not shell grammar. The other fifteen cannot — syntax.Walk
+		// unwraps `if`, `!`, `while`, `for`, `case`, `time` and their friends into their own node
+		// types — BUT BEHIND A WRAPPER THEY STAY IN ARGV, which is how they are pinned here.
+		// `Parse("sudo time cp secrets.txt .env")` yields `Args == [sudo time cp secrets.txt
+		// .env]` (measured against the real AST, all fifteen), and all fifteen deny on the live
+		// hook. So `sudo <name> cp secrets.txt .env` pins each one, and deleting any single name
+		// from the set turns exactly its own row red.
+		//
+		// `time cp secrets.txt .env` is kept as well, but for the DECISION and not as a pin: it
+		// denies on the live hook and here, through *syntax.TimeClause — Args is already
+		// `[cp secrets.txt .env]` (measured) — so deleting `time` from the set leaves that row
+		// green. Its `sudo time` neighbour is the row that pins the name.
 		"FOO=1 cp secrets.txt .env",
 		"env FOO=1 cp secrets.txt .env",
 		"sudo cp secrets.txt .env",
@@ -222,6 +228,26 @@ func TestTeeCpMvInstallRsyncLnDeny(t *testing.T) {
 		"exec cp secrets.txt .env",
 		"eval cp secrets.txt .env",
 		"time cp secrets.txt .env",
+		"sudo time cp secrets.txt .env",
+		"sudo ! cp secrets.txt .env",
+		"sudo if cp secrets.txt .env",
+		"sudo then cp secrets.txt .env",
+		"sudo else cp secrets.txt .env",
+		"sudo elif cp secrets.txt .env",
+		"sudo fi cp secrets.txt .env",
+		"sudo while cp secrets.txt .env",
+		"sudo until cp secrets.txt .env",
+		"sudo for cp secrets.txt .env",
+		"sudo do cp secrets.txt .env",
+		"sudo done cp secrets.txt .env",
+		"sudo case cp secrets.txt .env",
+		"sudo esac cp secrets.txt .env",
+		"sudo in cp secrets.txt .env",
+		// The wrapper in front is not what makes those work: a second one agrees, so the fifteen
+		// are pinned to their own membership and not to `sudo`'s. All three measured deny.
+		"env if cp secrets.txt .env",
+		"env while cp secrets.txt .env",
+		"env ! cp secrets.txt .env",
 		// A wrapper's OPTION is stepped over, which is the branch the four allow rows below
 		// cannot pin: drop it and `sudo -n cp secrets.txt .env` starts allowing while
 		// `sudo -u deploy cp secrets.txt .env` goes on allowing for the other reason. Two
