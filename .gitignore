@@ -26,3 +26,6 @@
 # tooling caches / link-checker
 node_modules/
 .lycheecache
+
+# built hook binary (make / go build output)
+/bin/
