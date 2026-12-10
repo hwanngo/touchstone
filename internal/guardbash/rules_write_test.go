@@ -198,12 +198,36 @@ func TestTeeCpMvInstallRsyncLnDeny(t *testing.T) {
 		`echo "APP_KEY=abc" | /usr/bin/tee .env`,
 		// A writer is still found after the leading words the bash guard steps over: an
 		// assignment (which the AST reports on Assigns, or — behind a wrapper — as an
-		// ordinary argv word), and the fixed keyword/wrapper set. All five measured deny.
+		// ordinary argv word), and the fixed keyword/wrapper set. Every row measured deny.
+		//
+		// ONE ROW PER NAME THAT CAN REACH Args[0], because a name in the set with no deny row
+		// behind it can be deleted silently. Ten of the bash's 25 names can arrive as a command
+		// word — the seven wrappers, plus `builtin`, `exec` and `eval`, which are not shell
+		// grammar — and all ten are below. The other fifteen cannot: syntax.Walk unwraps `if`,
+		// `!`, `while`, `for`, `case`, `time` and their friends into their own node types, so no
+		// row here can pin them and they are carried for the bash's list to read whole.
+		//
+		// `time cp secrets.txt .env` is in the list for the decision, not as a pin: it denies on
+		// the live hook and here, but through *syntax.TimeClause — Args is already
+		// `[cp secrets.txt .env]` (measured) — so deleting `time` from the set leaves it green.
 		"FOO=1 cp secrets.txt .env",
 		"env FOO=1 cp secrets.txt .env",
 		"sudo cp secrets.txt .env",
 		"nohup cp secrets.txt .env",
 		"command cp secrets.txt .env",
+		"doas cp secrets.txt .env",
+		"timeout cp secrets.txt .env",
+		"nice cp secrets.txt .env",
+		"builtin cp secrets.txt .env",
+		"exec cp secrets.txt .env",
+		"eval cp secrets.txt .env",
+		"time cp secrets.txt .env",
+		// A wrapper's OPTION is stepped over, which is the branch the four allow rows below
+		// cannot pin: drop it and `sudo -n cp secrets.txt .env` starts allowing while
+		// `sudo -u deploy cp secrets.txt .env` goes on allowing for the other reason. Two
+		// wrappers, so the branch is not pinned to one name. Both measured deny.
+		"sudo -n cp secrets.txt .env",
+		"command -p cp secrets.txt .env",
 	} {
 		mustDenyWrite(t, command)
 	}
@@ -302,7 +326,17 @@ func TestCurlWgetOutputOptionsDeny(t *testing.T) {
 	// know a redirect once stood there; closing it means changing what Parse reports. Go's answer
 	// is what the shell does — curl really is handed `-o .env` — and no bash suite row has the
 	// shape.
-	mustDenyWrite(t, "curl -o >out .env https://x/y")
+	//
+	// Two spellings, because the class is about the SLOT and not about one command: in the second
+	// the operator is written apart from its target, so bash's `-o` eats the bare `>` and leaves
+	// `.env` unread (allow), while here the whole redirect is on the statement and it is the
+	// REDIRECT loop — not the fetch arm — that denies. Both measured allow on the live hook.
+	for _, command := range []string{
+		"curl -o >out .env https://x/y",
+		"curl -o > .env",
+	} {
+		mustDenyWrite(t, command)
+	}
 }
 
 // wget's stdout spelling. `-O-` is an attached target of `-`, which is not a filename, and a port
@@ -484,10 +518,68 @@ func TestBraceGroupResolvesOneExpansion(t *testing.T) {
 		mustAllowWrite(t, command)
 	}
 
-	// RECORDED DIVERGENCE, DO NOT "FIX" THIS. A QUOTED brace group is not expanded by the shell,
-	// so `cat > "{.env,}"` writes a file literally named `{.env,}` and ALLOWS on the live hook
-	// (measured) — there, because the raw view maps `{`, `,` and `}` out of a quoted span, and
-	// here it would need Word.Quoted, which phase 1 does not read. The over-deny is the safe
-	// direction, it is the only shape in this class, and no bash suite row has it.
-	mustDenyWrite(t, `cat > "{.env,}"`)
+	// A QUOTED brace group is not expanded by the shell, so `cat > "{.env,}"` writes a file
+	// literally named `{.env,}` — and the two guards disagree about that, along with five other
+	// shapes. TestQuotedTargetDivergesBothWays carries the class and its measurements in both
+	// directions, including the quoted rows that reach this arm; they are asserted there and not
+	// duplicated here.
+}
+
+// DISCLOSED DIVERGENCE CLASS, NOT A CLOSURE CLAIM: a QUOTED or BACKSLASH-ESCAPED target whose
+// bytes leave the bash guard's raw-view whitelist. It runs in BOTH directions, so it cannot be
+// dismissed as the safe one, and it is not reachable from this file — telling a quoted word from a
+// bare one needs Word.Quoted, which phase 1 does not read.
+//
+// hooks/guard-bash.sh:641 keeps a quoted span in the raw view as its content with every byte
+// outside `[A-Za-z0-9._/-]` rewritten to `_`. That rewrite CREATES secret-shaped names:
+// `.env{x}` becomes `.env_x_`, which hits the `.env_*` arm of hooks/lib/secret-paths.sh. So the
+// bash denies these six writes because of its own byte mapping, not because the target is
+// protected — sourcing hooks/lib/secret-paths.sh and calling the authoritative predicate directly
+// says so:
+//
+//	is_secret_path .env{x}    -> no        is_secret_path .env      -> SECRET
+//	is_secret_path '.env x'   -> no        is_secret_path .env_prod -> SECRET
+//	is_secret_path .env;x     -> no        is_secret_path .env_x_   -> SECRET
+//	is_secret_path .env:prod  -> no
+//
+// No file the policy protects becomes writable here: block-secrets.sh would allow every one of
+// these names through Write/Edit too, so Go is semantically right and the bash over-denies. It is
+// still an UNDER-DENY against the baseline, which is the direction that matters, and it is stated
+// as such rather than filed under "the safe direction". No bash suite row is in the class (every
+// write-target row was grepped: the only non-whitelist bytes in them are unquoted `{ } * |`,
+// which both guards treat identically). Task 14's ledger.
+func TestQuotedTargetDivergesBothWays(t *testing.T) {
+	// UNDER-DENY: bash denies all six (measured on the live hook), this allows all six.
+	for _, command := range []string{
+		`cat > '.env{x}'`,
+		`cat > ".env{x}"`,
+		`cat > '.env x'`,
+		`cat > '.env;x'`,
+		`cat > '.env:prod'`,
+		`cat > '.env(1)'`,
+	} {
+		mustAllowWrite(t, command)
+	}
+
+	// OVER-DENY: bash allows all six (measured), this denies all six. The same byte mapping is
+	// doing it from the other side — a quoted `{`, `,` and `}` are mapped out of the bash's view,
+	// so no brace group remains there to expand, while the flattened word keeps them.
+	//
+	// The last two are also where the bash's `$`-before-brace arm would have applied, which
+	// isSecretTarget deliberately does not port: a quoted `$` reaches the predicate intact.
+	for _, command := range []string{
+		`cp secrets.txt '{.env,}'`,
+		`cp secrets.txt "{.env,}"`,
+		`tee '.en{v,v}'`,
+		`cat > "{.env,}"`,
+		`cat > '${a,.env}'`,
+		`cat > 'x{a,.env}'`,
+	} {
+		mustDenyWrite(t, command)
+	}
+
+	// The ESCAPED spelling of that last pair is PARITY, and only because the arm is absent: the
+	// bash's raw view rewrites the escaped `$` to `_`, which leaves its brace group intact and
+	// takes the expansion branch too. Both guards deny (measured).
+	mustDenyWrite(t, `cat > \${a,.env}`)
 }

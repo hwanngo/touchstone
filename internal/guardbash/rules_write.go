@@ -42,7 +42,16 @@ import (
 //     reports it as an invocation with empty Args and a populated Redirects — so the redirect
 //     loop must not be guarded by a command word.
 //
-// Nothing here reads Word.Quoted or Word.Unknowable: phase 1 does not act on them.
+// Nothing here reads Word.Quoted or Word.Unknowable: phase 1 does not act on them. THAT COSTS A
+// WHOLE DIVERGENCE CLASS, in both directions, and the file does not close it: the bash guard's
+// raw view (hooks/guard-bash.sh:641) keeps a quoted or backslash-escaped span as its content with
+// every byte outside `[A-Za-z0-9._/-]` rewritten to `_`, and that rewrite both CREATES
+// secret-shaped names (`'.env{x}'` becomes `.env_x_`, which the `.env_*` arm of
+// hooks/lib/secret-paths.sh matches, so the bash denies a write Go allows) and DESTROYS brace
+// groups (`'{.env,}'` loses its braces there and keeps them here, so Go denies a write the bash
+// allows). Both directions are measured, and the under-deny direction is the one that matters;
+// see TestQuotedTargetDivergesBothWays, which also records that `is_secret_path` says none of the
+// created names is a protected file, so no secret becomes writable either way.
 
 // secretWriteReason is copied verbatim from hooks/guard-bash.sh:271, the `$STD` interpolation
 // included — which is the std argument here. A reason's job is to route the agent to the rule it
@@ -363,11 +372,22 @@ func fetchOutput(token string) (target string, awaits bool) {
 // Deliberately one group, no nesting and no ranges: an over-approximation would be free to invent
 // a secret-shaped name the shell would never produce, and this predicate only ever ADDS denials.
 //
-// THE BASH'S `$`-BEFORE-BRACE ARM IS DELIBERATELY NOT PORTED. There it distinguishes `${HOME}`
-// from a real brace group; here a parameter expansion contributes no text at all, so a `$` can
-// only reach this function as an ESCAPED LITERAL — and for that one shape the bash's raw view has
-// already rewritten the `$` to `_`, so it takes the expansion branch too. Measured: `cat >
-// \${a,.env}` denies on the live hook, and it denies here only because the arm is absent.
+// THE BASH'S `$`-BEFORE-BRACE ARM IS NOT PORTED, and that is parity for one spelling and a
+// DIVERGENCE for another — not the closure an earlier version of this comment claimed. There the
+// arm distinguishes `${HOME}` from a real brace group. Here a parameter expansion contributes no
+// text at all, so `${HOME}/.env` arrives with no braces and the arm would never fire on it; a `$`
+// reaches this function only as a LITERAL, in two spellings that do not agree:
+//
+//	cat > \${a,.env}    bash deny,  here deny    parity, and only because the arm is absent:
+//	                                             the raw view rewrites the escaped `$` to `_`,
+//	                                             which leaves the group intact there too
+//	cat > '${a,.env}'   bash allow, here deny    over-deny: a QUOTED `$` reaches this predicate
+//	                                             intact, while the raw view maps the whole group
+//	                                             out of existence
+//
+// Both measured on the live hook. The second belongs to the quoted-word class disclosed in the
+// file comment above and in TestQuotedTargetDivergesBothWays; porting the arm would not close it,
+// it would only move which half diverges.
 func isSecretTarget(target string) bool {
 	group, pre, post, expands := braceGroup(target)
 	if !expands {
