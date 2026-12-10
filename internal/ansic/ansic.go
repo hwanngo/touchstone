@@ -8,22 +8,44 @@
 // arrives as the literal nine characters `\x2d\x2dforce`. Without this package the parser has
 // merely relabelled the hole; the deny rules still see a harmless argument.
 //
-// The decoder's governing rule is that an escape it cannot decode is left exactly as written,
-// never dropped. That is a security property, not a cosmetic one. Dropping characters shortens a
-// token, and a shortened token can only drift towards something the deny rules do not recognise
-// — the failure mode across this whole guard is a silent allow, so the decoder must never make a
-// token smaller than the shell would have.
+// The decoder's governing rule is that it never drops where the shell does not: an escape it
+// cannot decode is left exactly as written. That is a security property, not a cosmetic one.
+// Dropping characters shortens a token, and a shortened token can only drift towards something
+// the deny rules do not recognise — the failure mode across this whole guard is a silent allow.
+// So the decoder must produce the word the PROGRAM receives, and must not shorten it beyond
+// that. There is exactly one place where the shell does drop, and it is handled: a NUL, below.
 //
 // Where the digit count is a range, this package follows bash rather than any tidier rule, for
 // the same reason. `\u` and `\U` stop at the first non-hex character, so `$'\u2d-force'` really
 // does decode to `--force` in a shell and must decode to it here too; demanding all four digits
 // would hand the bypass straight back.
 //
+// A NUL ENDS THE WORD. `git push $'\x2d\x2dforce\x00'` is a working force-push, because every
+// argv word crossing into a real program does so as a NUL-terminated C string: execve hands
+// `git` the seven bytes `--force` whatever the shell stored. Do not re-derive this from one
+// shell's behaviour, because the shells disagree and only execve is the invariant — measured on
+// this machine:
+//
+//	bash 3.2.57  s=$'--force\x00'          ${#s} -> 7    (bash truncates when it builds the word)
+//	zsh 5.9      s=$'--force\x00'          ${#s} -> 8    (zsh does NOT truncate)
+//	zsh          printf '%s' $'--force\x00TAIL'  -> 2d2d666f726365 00 5441494c   (in-process: NUL kept)
+//	zsh          /bin/echo  $'--force\x00TAIL'  -> 2d2d666f726365               (execve: NUL ends it)
+//
+// So Decode stops at the first NUL — whether it arrives as `\x00`, `\0`, `\400` (0o400 masked to
+// eight bits is zero), `\u0000`, `\U00000000`, or as a literal NUL byte — and returns the prefix
+// before it. That is the only case in which it discards input rather than decoding or preserving
+// it. (Decoding shortens a string as well — `\x2d` is four characters in and one byte out — but
+// it loses nothing the program would have received.)
+//
 // Two constructs are deliberately not decoded, and both are safe to leave written:
 //
-//   - `\cX`, the control character. toupper(X)^0x40 lands in 0x00–0x1F or 0x7F, so `\cX` can
-//     never produce a hyphen or an ASCII letter and therefore cannot spell any flag the deny
-//     rules look for.
+//   - `\cX`, the control character. The operation is toupper(X) & 0x1f — an AND, not an XOR, and
+//     the distinction carries the whole argument: masking to five bits can only land in
+//     0x00–0x1F (plus the `\c?` special case, 0x7f, in bash 4/5), which holds no hyphen and no
+//     ASCII letter, so `\cX` cannot spell any flag the deny rules match. Re-derive it as an XOR
+//     with 0x40 and you get the opposite answer — `\c0` would be 0x70, the letter `p` — so a
+//     maintainer checking this argument must check which operator bash uses. It is AND: `\c0` is
+//     0x10.
 //   - An escape whose value is not a Unicode scalar — a surrogate, or above U+10FFFF. Bash emits
 //     an extended UTF-8 encoding of the raw value; nothing in that range is ASCII either, so
 //     leaving the escape written is the consistent choice and loses no reachable byte.
@@ -37,8 +59,8 @@ import (
 	"unicode/utf8"
 )
 
-// Decode interprets the escape sequences bash expands inside `$'…'` and returns the resulting
-// string. Input that contains no backslash is returned unchanged.
+// Decode interprets the escape sequences bash expands inside `$'…'` and returns the argv word a
+// program would receive. Input with no backslash and no NUL is returned unchanged.
 //
 // Recognised: the named escapes `\a \b \e \E \f \n \r \t \v \\ \' \" \?`; `\x` with one or two
 // hex digits; `\0`–`\7` with up to three octal digits; `\u` with up to four and `\U` with up to
@@ -46,11 +68,20 @@ import (
 // Unicode scalar range, or a lone backslash at the end of the input — is copied through as
 // written.
 //
+// A NUL, however it is spelled, ends the word: see the package comment for why execve and not
+// any one shell is the authority for that. It is the only case in which Decode DISCARDS input —
+// decoding an escape shortens the string too, but loses nothing the program would have seen.
+//
 // `\x` and the octal escapes produce a single eight-bit BYTE, as bash does, so the result is not
 // necessarily valid UTF-8; `\u` and `\U` produce the UTF-8 encoding of the scalar. The caller
 // compares decoded tokens for equality, which byte strings support fine.
 func Decode(s string) string {
 	if !strings.ContainsRune(s, '\\') {
+		// Nothing to decode, but the NUL rule still applies: a literal NUL byte terminates the
+		// word just as an escaped one does.
+		if i := strings.IndexByte(s, 0); i >= 0 {
+			return s[:i]
+		}
 		return s
 	}
 
@@ -59,11 +90,20 @@ func Decode(s string) string {
 
 	for i := 0; i < len(s); {
 		if s[i] != '\\' {
+			if s[i] == 0 {
+				return b.String()
+			}
 			b.WriteByte(s[i])
 			i++
 			continue
 		}
-		if n := writeEscape(&b, s[i:]); n > 0 {
+		n, nul := writeEscape(&b, s[i:])
+		if nul {
+			// The escape evaluated to NUL. Everything after it is beyond the end of the
+			// word the program will see, so stop here and keep what came before.
+			return b.String()
+		}
+		if n > 0 {
 			i += n
 			continue
 		}
@@ -77,12 +117,14 @@ func Decode(s string) string {
 }
 
 // writeEscape decodes the escape at the start of s (which always begins with a backslash),
-// appends its value to b and returns the number of input bytes consumed. It returns 0, having
-// written nothing, when s does not begin with an escape this package decodes — the signal for
-// Decode to leave it as written.
-func writeEscape(b *strings.Builder, s string) int {
+// appends its value to b and returns the number of input bytes consumed. It returns 0 consumed,
+// having written nothing, when s does not begin with an escape this package decodes — the signal
+// for Decode to leave it as written. It returns nul when the escape evaluates to a NUL byte,
+// again having written nothing: that byte is not part of the word and neither is anything after
+// it, so Decode stops instead of consuming.
+func writeEscape(b *strings.Builder, s string) (consumed int, nul bool) {
 	if len(s) < 2 {
-		return 0
+		return 0, false
 	}
 
 	switch c := s[1]; c {
@@ -108,19 +150,26 @@ func writeEscape(b *strings.Builder, s string) int {
 	case 'x':
 		v, n := scanDigits(s[2:], 16, 2)
 		if n == 0 {
-			return 0
+			return 0, false
 		}
 		// Two hex digits cannot exceed 0xff, so the mask is a no-op here; it is written
 		// anyway to say out loud that an \x escape names an eight-bit character.
+		if v&0xff == 0 {
+			return 0, true
+		}
 		b.WriteByte(byte(v & 0xff))
-		return 2 + n
+		return 2 + n, false
 
 	case '0', '1', '2', '3', '4', '5', '6', '7':
 		// The leading digit is part of the value, so the scan starts at s[1] and three digits
-		// may run to 0o777. Bash masks that to eight bits; so does the conversion below.
+		// may run to 0o777. Bash masks that to eight bits; so does the conversion below —
+		// which is why `\400` is a NUL and not the byte 0x01.
 		v, n := scanDigits(s[1:], 8, 3)
+		if v&0xff == 0 {
+			return 0, true
+		}
 		b.WriteByte(byte(v & 0xff))
-		return 1 + n
+		return 1 + n, false
 
 	case 'u':
 		return writeRuneEscape(b, s, 4)
@@ -128,32 +177,37 @@ func writeEscape(b *strings.Builder, s string) int {
 		return writeRuneEscape(b, s, 8)
 
 	default:
-		return 0
+		return 0, false
 	}
-	return 2
+	return 2, false
 }
 
 // writeRuneEscape handles \u and \U, which differ only in how many hex digits they may take.
-func writeRuneEscape(b *strings.Builder, s string, maxDigits int) int {
+func writeRuneEscape(b *strings.Builder, s string, maxDigits int) (consumed int, nul bool) {
 	v, n := scanDigits(s[2:], 16, maxDigits)
 	if n == 0 {
-		return 0
+		return 0, false
+	}
+	if v == 0 {
+		return 0, true
 	}
 
 	// Eight hex digits run to 0xffffffff, which does not fit a rune, so the range is checked
-	// BEFORE the conversion rather than left to ValidRune after a silent truncation. The lower
-	// bound cannot trip — scanDigits only ever accumulates upwards — but stating both ends is
-	// what makes the conversion provably in range to a reader and to gosec alike.
+	// BEFORE the conversion rather than left to ValidRune after a silent truncation.
+	//
+	// The `v < 0` half cannot trip: scanDigits only accumulates upwards. It is here because
+	// gosec's G115 does not accept a one-sided bound as proof that the conversion is in range
+	// — deleting it was tried, and `golangci-lint run` failed with G115 on the line below.
 	if v < 0 || v > utf8.MaxRune {
-		return 0
+		return 0, false
 	}
 	r := rune(v)
 	if !utf8.ValidRune(r) {
 		// A surrogate: in range, but not a scalar. Left as written; see the package comment.
-		return 0
+		return 0, false
 	}
 	b.WriteRune(r)
-	return 2 + n
+	return 2 + n, false
 }
 
 // scanDigits reads up to maxDigits leading digits of the given base from s, returning their

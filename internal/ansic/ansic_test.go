@@ -49,6 +49,17 @@ var decodeCases = []struct {
 	{`\ud800`, `\ud800`},         // surrogate: not a Unicode scalar, left as written
 	{`\U00110000`, `\U00110000`}, // above U+10FFFF: likewise
 
+	// An escape that evaluates to NUL ends the word. Every argv word crossing into a real
+	// program does so as a NUL-terminated C string, so `git` receives `--force` here however
+	// the shell chose to store the word. These are the only rows whose expected value DISCARDS
+	// part of the input (the `TAIL`) rather than decoding or preserving it.
+	{`--force\x00TAIL`, "--force"},
+	{`--force\0TAIL`, "--force"},
+	{`--force\400TAIL`, "--force"}, // 0o400 & 0xff == 0: a NUL by the back door
+	{`--force\u0000TAIL`, "--force"},
+	{`--force\U00000000TAIL`, "--force"},
+	{"--force\x00TAIL", "--force"}, // a literal NUL byte, not an escape, truncates alike
+
 	{`plain`, "plain"},
 	{``, ``},
 
