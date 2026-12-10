@@ -218,6 +218,35 @@ jobs:
       - name: Build the hook binary
         run: CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(cat VERSION)" -o bin/touchstone-hook ./cmd/touchstone-hook
 
+      # The install gate, which ran NOWHERE in CI until this step existed. It gated its binary
+      # rows on `command -v just`, `just` is not on ubuntu-latest, and tests/run.sh (the `tests`
+      # job) counts a skip without failing — so nothing in CI asserted that the *-bin.sh shims
+      # work, that `--version` equals VERSION, or that `init.sh --with-hooks` keeps the shims out
+      # of an adopter's .claude/hooks/. It belongs in this job because this job already has Go and
+      # has just built the binary with the same flags `just build` uses; the gate finds that
+      # binary at bin/touchstone-hook and runs its rows without needing `just` at all.
+      #
+      # Driven through tests/run.sh, not `bash <file>`, for two reasons: the test files end in
+      # `ts_report`, whose printf exits 0 whatever the tally says, so a direct invocation is green
+      # on a red gate; and the runner fails a file that emitted no tally at all. The skip check is
+      # the second half — a skip costs nothing in tests/run.sh's exit code, and the whole defect
+      # being fixed here was a row that skipped in CI forever.
+      - name: Gate the binary's install path and shims
+        run: |
+          set -eu
+          if ! out="$(bash tests/run.sh tests/gates/go-hook-install.test.sh)"; then
+            printf '%s\n' "$out"
+            exit 1
+          fi
+          printf '%s\n' "$out"
+          case "$out" in
+          *" 0 skipped"*) ;;
+          *)
+            echo "the install gate skipped a row, with go and a freshly built binary both present" >&2
+            exit 1
+            ;;
+          esac
+
       - name: Replay the guard-bash suites against the binary
         run: bash tests/tools/guard-bash-go-parity.sh
 

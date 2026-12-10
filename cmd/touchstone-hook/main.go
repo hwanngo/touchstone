@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/hwanngo/touchstone/internal/blocksecrets"
 	"github.com/hwanngo/touchstone/internal/guardbash"
@@ -23,7 +25,19 @@ import (
 // VERSION file. The default keeps an unstamped `go build` legible rather than printing nothing.
 var version = "dev"
 
+// MAKES "ALWAYS EXITS 0" TRUE. Go's runtime does not turn a SIGPIPE on fd 1 or 2 into an EPIPE
+// the way it does for every other descriptor: it re-raises the signal, so a write to a stdout
+// whose reader has already gone kills the process with rc=141 and a traceback-free death that
+// Claude Code reads as a broken hook. Measured: with the reader closed first this binary exited
+// 141 where `bash hooks/guard-bash.sh` exited 0.
+//
+// Ignoring it makes the write return EPIPE instead, which is an error this program already
+// discards on purpose at both Deny call sites — see their comments: a failed write has no second
+// channel to complain on, and Claude Code reads the absent decision as allow, which is fail-open.
+// Only reachable if Claude Code abandons the hook's stdout before reading it, and only this
+// one-line invariant repair, not a behaviour change: nothing on the success path is affected.
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
 	dispatch(os.Args[1:], os.Stdin, os.Stdout)
 }
 

@@ -200,8 +200,18 @@ STACKS_DISPLAY="${STACKS:-(none detected — pass the templates you need manuall
 if [ "$WITH_HOOKS" -eq 1 ]; then
   for h in "$KIT"/hooks/*.sh; do
     [ -e "$h" ] || continue
-    dest=".claude/hooks/$(basename "$h")"
-    place "hooks/$(basename "$h")" "$dest"
+    name="$(basename "$h")"
+    # PHASE 1 INSTALLS THE BASH HOOKS, NOT THE GO BINARY, so hooks/*-bin.sh is excluded here.
+    # Those two are shims that exec .claude/hooks/bin/touchstone-hook; nothing in adoption builds
+    # that binary, so installing them put a shim in every adopter's hook directory whose only
+    # possible outcome is the "binary is missing, the guard is OFF" message. A glob over every
+    # *.sh shipped them by accident. Excluding them here makes the install path ENFORCE the
+    # phase-1 decision instead of leaving it to templates/claude-settings.json never changing.
+    case "$name" in
+    *-bin.sh) continue ;;
+    esac
+    dest=".claude/hooks/$name"
+    place "hooks/$name" "$dest"
     [ "$DRY" -eq 0 ] && chmod +x "$TARGET/$dest" 2>/dev/null
   done
   # hooks/lib/*.sh — shared libraries the hooks above source at runtime (e.g. secret-paths.sh).
