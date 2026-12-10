@@ -16,6 +16,8 @@
 #      when a fourth divergence appears at the same time an expected one is fixed, and passes when
 #      a different row flips into the place of an expected one. Both have the same shape: a policy
 #      violation now allowed, with a tally that still reads "3 failures, as expected".
+#   1b. guard-bash.test.sh still PASSES 343 assertions. Point 1 says nothing about how many
+#      assertions ran, so a suite with rows deleted satisfies it at `TS_TALLY 300 3 0`.
 #   2. Neither suite reports a `STDERR:` sentinel. The harness turns any stderr byte into a
 #      sentinel that matches no decision; the Go side must never write one, on any input.
 #   3. Neither suite SKIPS anything. A skip is how an assertion stops running without going red —
@@ -91,6 +93,22 @@ HOOK="$DIR/guard-bash-go.sh" TOUCHSTONE_HOOK_BIN="$BIN" \
 printf 'guard-bash.test.sh      %s\n' "$(grep '^TS_TALLY ' "$table" | tail -1)"
 check_no_stderr_sentinel "$table" "guard-bash.test.sh"
 check_no_skips "$table" "guard-bash.test.sh"
+
+# THE PASS COUNT IS PINNED, because "exactly these three failures" says nothing about how many
+# assertions ran. Delete rows from the suite and every check above still passes at
+# `TS_TALLY 300 3 0` — assertions that stopped running, which is the same class check_no_skips
+# exists for and which a skip-free deletion slips past. No binary can reach this; only a human
+# edit can, which is why one line is the right price.
+#
+# 343 IS A MEASURED NUMBER, NOT A TARGET: 346 assertions in the suite (292 `check` + 51 `checkid`
+# rows + 3 bare assert_eq), minus the 3 enumerated failures. If a row is legitimately added or
+# removed, re-measure against the bash hook first (`bash tests/hooks/guard-bash.test.sh`) and
+# update this with the new tally, never the other way round.
+EXPECTED_PASSES=343
+table_passed="$(tally_field "$table" 2)"
+if [ "$table_passed" != "$EXPECTED_PASSES" ]; then
+  fail "guard-bash.test.sh passed $table_passed assertion(s), expected $EXPECTED_PASSES — rows were added or removed, or assertions stopped running"
+fi
 
 # `g``it` for the @GIT@ placeholder, assembled in two pieces for the reason the expectations file
 # gives: no file in this repo carries the literal command string the live guard denies.

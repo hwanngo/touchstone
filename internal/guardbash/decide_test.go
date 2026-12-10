@@ -130,7 +130,9 @@ func TestEarlierInvocationWinsWhicheverRuleFires(t *testing.T) {
 // `&&` nests in the AST, and the parser gives up past 10000 levels (see
 // TestDeepNestingAllowsWithANotice), so a 1 MiB `&&` chain measures the fail-open path and not
 // the work this row is about. Separated by newlines the same 1 MiB yields ~150k invocations, all
-// of them scanned; measured at ~250ms, so the 2s deadline is ~8x headroom and not a coin flip.
+// of them scanned. MEASURED, five consecutive calls timed around Decide alone on this exact
+// input: 103, 103, 113, 122, 124 ms. The row's own wall clock reads 0.13-0.16s because it also
+// builds the 1 MiB string. So the 2s deadline is ~16x headroom, not a coin flip.
 //
 // The deadline is enforced in a goroutine rather than by timing afterwards, so a Decide that
 // never returns fails this test instead of hanging the package.
@@ -181,8 +183,9 @@ func TestOneMiBCommandIsBounded(t *testing.T) {
 // off for this call, which is the whole reason fail-open carries one. Not closed here because the
 // fix is in Parse rather than in this file and would change its contract (RecoverErrors would
 // hand back a partial AST, i.e. deciding on text the shell would not have run); on Task 14's
-// ledger. No row of tests/hooks/guard-bash.test.sh has this shape — measured: its longest row is
-// 103 bytes.
+// ledger. No row of tests/hooks/guard-bash.test.sh has this shape, which is a measurement and not
+// an impression: logging every command string the suite feeds the hook (hookcase.sh's
+// HOOKCASE_LOG_FILE, NUL-separated) gives 346 records whose longest is 95 bytes.
 //
 // The deep-paren row is the same limit reached by a different route, and it checks that the
 // notice is not specific to the operator chain.

@@ -18,10 +18,10 @@
 #
 # 1. The redirect glued to a DIFFERENT command word. Bash tokenises `git2>out` as the word `git2`
 #    plus the redirect `>out`; running it really does say `git2: 'push' is not a git2 command`, so
-#    argv[0] is `git2` and no git command runs. The suite contradicts itself three rows later,
-#    asserting ALLOW for `${G}2&>out push --force origin main` — the same shape with `&>`, where
-#    the bash guard happened to get it right. Measured on the live hook: the `2>` spelling denies,
-#    the `&>` spelling allows.
+#    argv[0] is `git2` and no git command runs. The suite contradicts itself later in the same
+#    block, asserting ALLOW for `${G}2&>out push --force origin main` — the same shape with `&>`,
+#    where the bash guard happened to get it right. Measured on the live hook: the `2>` spelling
+#    denies, the `&>` spelling allows.
 @GIT@2>out push --force origin main|deny|allow
 #
 # 2 and 3. The force-push is a HEREDOC BODY, which is stdin DATA and never command text. Neither

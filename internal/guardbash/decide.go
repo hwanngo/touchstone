@@ -33,8 +33,8 @@ package guardbash
 // It is not closed in this file: the fix would be in Parse and would change its contract (the
 // parser's RecoverErrors hands back a PARTIAL AST, i.e. deciding on text the shell would not have
 // run), so it is on Task 14's ledger. Pinned by TestDeepNestingAllowsWithANotice, which also
-// records that no row of tests/hooks/guard-bash.test.sh comes anywhere near the limit — its
-// longest row is 95 bytes.
+// records that no row of tests/hooks/guard-bash.test.sh comes anywhere near the limit: logging
+// every command string the suite feeds the hook gives 346 records whose longest is 95 bytes.
 const unparseableNotice = "touchstone: this Bash command could not be parsed — " +
 	"the Bash guard is OFF for this call"
 
