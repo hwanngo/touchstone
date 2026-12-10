@@ -8,18 +8,18 @@ import (
 	"github.com/hwanngo/touchstone/internal/stdpath"
 )
 
-// layout builds <root>/hooks and the given directories under root, returning the hooks dir.
-// A t.TempDir is not a git repo, so Resolve takes its <hookDir>/../.. fallback.
+// layout builds <root>/a/hooks plus the given directories directly under <root>, and returns
+// the hooks dir. Resolve's fallback root is <hookDir>/../.., which is <root> only because the
+// hooks sit two levels down; a t.TempDir is not a git repo, so that fallback is what runs.
 func layout(t *testing.T, dirs ...string) string {
 	t.Helper()
 	root := t.TempDir()
-	hookDir := filepath.Join(root, "hooks")
-	for _, d := range append(dirs, "hooks") {
+	for _, d := range append(dirs, "a/hooks") {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return hookDir
+	return filepath.Join(root, "a", "hooks")
 }
 
 func TestResolveKitLayout(t *testing.T) {
@@ -29,15 +29,13 @@ func TestResolveKitLayout(t *testing.T) {
 }
 
 func TestResolveAdopterLayout(t *testing.T) {
-	// The fallback root is <hookDir>/../.., so put the hooks two levels below the repo root.
-	root := t.TempDir()
-	hookDir := filepath.Join(root, "a", "hooks")
-	for _, d := range []string{"a/hooks", ".touchstone/standards"} {
-		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if got := stdpath.Resolve(layout(t, ".touchstone/standards")); got != ".touchstone/standards" {
+		t.Fatalf("got %q", got)
 	}
-	if got := stdpath.Resolve(hookDir); got != ".touchstone/standards" {
+}
+
+func TestResolveBothPresentPrefersStandards(t *testing.T) {
+	if got := stdpath.Resolve(layout(t, "standards", ".touchstone/standards")); got != "standards" {
 		t.Fatalf("got %q", got)
 	}
 }
