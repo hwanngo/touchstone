@@ -149,17 +149,44 @@ func TakesValue(subcommand, token string) bool {
 // core.hooksPath` returns X — and the guard's pattern was not, so a one-character change of case
 // walked past the hook-bypass rule entirely.
 //
-// strings.EqualFold folds Unicode as well as ASCII, which is slightly wider than the bash's
-// bracket classes. The difference can only ever ADD a deny (on a token with, say, a Kelvin sign
-// in it, which the guard's own token view cannot even produce), never remove one, so it errs in
-// the safe direction.
+// The fold is ASCII-only, and strings.EqualFold is deliberately NOT used: its simple Unicode
+// folding makes U+212A KELVIN SIGN equal to `k`, so `core.hoo<U+212A>sPath` would match here
+// while the bash's `[Kk]` bracket class rejects it. That flip only ever ADDS a deny, so it is not
+// a hole — but this phase's exit criterion is making the SAME decisions as the bash, and an
+// unplanned divergence, even a safe one, is noise in the differential signal the bash suite
+// exists to provide. ASCII is also all that git's own config parser folds.
 func IsHooksPathKey(token string) bool {
 	key := token
 	if i := strings.IndexByte(token, '='); i >= 0 {
 		key = token[:i]
 	}
 
-	return strings.EqualFold(key, hooksPathKey)
+	return equalFoldASCII(key, hooksPathKey)
+}
+
+// equalFoldASCII reports whether a and b are equal with ASCII letter case ignored — the `[Cc]`
+// bracket classes of hooks/guard-bash.sh and nothing wider. See IsHooksPathKey for why the
+// stdlib's strings.EqualFold is not used here.
+func equalFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		if lowerASCII(a[i]) != lowerASCII(b[i]) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// lowerASCII lower-cases an ASCII letter and leaves every other byte exactly as it is.
+func lowerASCII(c byte) byte {
+	if c >= 'A' && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+
+	return c
 }
 
 // isASCIILetter is the `[A-Za-z]` of the bash's own glob, spelled out: not unicode.IsLetter,

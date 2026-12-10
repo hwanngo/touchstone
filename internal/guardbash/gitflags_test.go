@@ -63,6 +63,11 @@ func TestClusterRejectsUnknownLetter(t *testing.T) {
 	if commitHas("origin", "n") {
 		t.Error(`"origin" is not an option token`)
 	}
+	// One letters-all-valid cluster, so this test is not satisfied by a stub that rejects
+	// everything: `-sq` (--signoff --quiet) is a real cluster and its `s` is found.
+	if !commitHas("-sq", "s") {
+		t.Error(`ClusterHas("-sq", commit) should contain s`)
+	}
 }
 
 func TestClusterStopsAtValueTakingLetter(t *testing.T) {
@@ -77,10 +82,16 @@ func TestClusterStopsAtValueTakingLetter(t *testing.T) {
 	if !commitHas("-mnote", "m") {
 		t.Error(`"-mnote" should contain m`)
 	}
-	// Letters after the value-taking one are the value and are not even validated: `z` and `#`
-	// would both fail the letter test, but only the second kills the token.
+	// A longer message, same reading: the `n` of `noverify` is message text, not --no-verify.
 	if commitHas("-mnoverify", "n") {
 		t.Error(`"-mnoverify" is -m noverify, not a cluster`)
+	}
+	// Letters after the value-taking one are the value and are NOT validated against the
+	// subcommand's letter set. `git commit -mfix` is an everyday commit whose message happens
+	// to contain `f` and `i` — `f` is not a valid commit flag at all (`F` is) — and the -m in
+	// it must still be found. An implementation that validated the whole body would miss it.
+	if !commitHas("-mfix", "m") {
+		t.Error(`"-mfix" should contain m (its value is not validated)`)
 	}
 }
 
@@ -171,6 +182,10 @@ func TestHooksPathKeyIsCaseInsensitive(t *testing.T) {
 		"coreXhooksPath", // the dot is literal, not a wildcard
 		"core.editor=vim",
 		"",
+		// The fold is ASCII-only, matching the bash's bracket classes. strings.EqualFold
+		// would call this one equal, because U+212A KELVIN SIGN folds to `k`; the bash does
+		// not, and parity with the bash is the contract.
+		"core.hooKsPath",
 	} {
 		if guardbash.IsHooksPathKey(token) {
 			t.Errorf("IsHooksPathKey(%q) = true, want false", token)
