@@ -108,6 +108,24 @@ func TestPPKSplitAcrossMultiEditDenies(t *testing.T) {
 		"2: ssh-rsa\nEncryption: none\nPrivate-MAC: 5f3a")
 }
 
+// The newline-joined view is not false-positive insurance: it carries denies the glued view
+// cannot see. Glued with nothing, a header that BEGAN the second edit lands mid-line, where `^`
+// has nothing to anchor to; the newline join preserves the edit boundary the file will have.
+// Neither row below carries an END footer, so the footer arm cannot rescue it either — each can
+// only be caught by the "\n" view, which is what makes the glued view a second view and never a
+// replacement. Without these two rows, deleting the newline join leaves every other row green.
+func TestPEMAfterEditBoundaryDenies(t *testing.T) {
+	mustDeny(t, "deploy/key.pem",
+		"const banner = 'x';",
+		beg+" RSA "+pk+dash5+"\nMIIEowIBAAKCAQEAx7Vq9k2mQ==")
+}
+
+func TestPPKAfterEditBoundaryDenies(t *testing.T) {
+	mustDeny(t, "deploy/key.ppk",
+		"const banner = 'x';",
+		ppk+" ssh-rsa\nEncryption: none\nPrivate-MAC: 5f3a")
+}
+
 // Security documentation that quotes a header mid-sentence, inside backticks, must stay
 // writable: a real key's header BEGINS a line.
 func TestHeaderQuotedMidSentenceAllows(t *testing.T) {

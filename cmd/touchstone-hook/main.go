@@ -23,30 +23,38 @@ import (
 var version = "dev"
 
 func main() {
-	args := os.Args[1:]
+	dispatch(os.Args[1:], os.Stdin, os.Stdout)
+}
+
+// dispatch routes one invocation. Every branch writes its answer to w and returns: there is no
+// usage error and no non-zero exit, because to Claude Code those read as a broken hook rather
+// than as a decision.
+func dispatch(args []string, r io.Reader, w io.Writer) {
 	if len(args) == 0 {
-		notice(os.Stdout, "touchstone: touchstone-hook called with no subcommand — the guard is OFF")
+		notice(w, "touchstone: touchstone-hook called with no subcommand — the guard is OFF")
 		return
 	}
 
 	switch args[0] {
 	case "--version":
-		fmt.Fprintln(os.Stdout, version)
+		fmt.Fprintln(w, version)
 	case "block-secrets":
-		blockSecrets(os.Stdin, os.Stdout)
+		blockSecrets(r, w, stdpath.Resolve(hookDir()))
 	default:
-		notice(os.Stdout, "touchstone: touchstone-hook: unknown subcommand "+args[0]+" — the guard is OFF")
+		notice(w, "touchstone: touchstone-hook: unknown subcommand "+args[0]+" — the guard is OFF")
 	}
 }
 
-// blockSecrets runs the Write/Edit/MultiEdit/NotebookEdit secret guard over one payload.
-func blockSecrets(r io.Reader, w io.Writer) {
+// blockSecrets runs the Write/Edit/MultiEdit/NotebookEdit secret guard over one payload. std is
+// passed in rather than resolved here so a test can pin the exact deny envelope without its
+// answer depending on where the test binary happens to live.
+func blockSecrets(r io.Reader, w io.Writer, std string) {
 	p, err := hookio.Decode(r)
 	if err != nil {
 		notice(w, "touchstone: unreadable hook payload — the Write guard is OFF")
 		return
 	}
-	if reason, deny := blocksecrets.Decide(p, stdpath.Resolve(hookDir())); deny {
+	if reason, deny := blocksecrets.Decide(p, std); deny {
 		// A write error has nowhere to go: stderr is not ours to write to, and stdout is the
 		// thing that just failed. Claude Code reads the absent decision as allow — fail-open.
 		_ = hookio.Deny(w, reason)

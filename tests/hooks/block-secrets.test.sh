@@ -175,6 +175,20 @@ assert_eq "multiedit of unrelated fragments still allows" "allow" \
 assert_eq "BS-030b multiedit header split with no footer to fall back on" "deny" \
   "$(multiedit_decision "$HOOK" "deploy/key.pem" "${DASH5}BEGIN RSA" " $PK$DASH5
 MIIEowIBAAKCAQEAx7Vq9k2mQ==")"
+# ...and the two rows that pin the OTHER view. The newline join is not merely a false-positive
+# brake on the no-separator join: it carries denies the glued view cannot see. Glued with nothing,
+# a header that BEGAN the second edit lands mid-line, where the start-of-line anchor has nothing
+# to match; joined with a newline the edit boundary the file will have is preserved. Neither row
+# below has an END footer, so the footer arm cannot rescue it either — each can only be caught by
+# the "\n" view. Nothing asserted this, so deleting that view left all 69 other rows green while
+# silently losing a real key write, in both implementations.
+assert_eq "multiedit header beginning the second edit (newline view only)" "deny" \
+  "$(multiedit_decision "$HOOK" "deploy/key.pem" "const banner = 'x';" "$BEG RSA $PK$DASH5
+MIIEowIBAAKCAQEAx7Vq9k2mQ==")"
+assert_eq "multiedit PuTTY magic beginning the second edit (newline view only)" "deny" \
+  "$(multiedit_decision "$HOOK" "deploy/key.ppk" "const banner = 'x';" "$PPK ssh-rsa
+Encryption: none
+Private-MAC: 5f3a")"
 
 # --- BYPASS BS-010..013, BS-051: `.env`-family name gaps, reached through the Write tool. ---
 path_case_id BS-010 deny ".envrc.local"
