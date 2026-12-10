@@ -9,7 +9,13 @@ DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$DIR/../lib/assert.sh"
 # shellcheck disable=SC1091
 . "$DIR/../lib/hookcase.sh"
-HOOK="$DIR/../../hooks/block-secrets.sh"
+# Overridable so these same rows can be replayed against the Go port
+# (tests/tools/block-secrets-go.sh): the decisions are the parity contract, so the suite
+# that defines them has to be able to run against either implementation. It was an
+# unconditional assignment, which made `HOOK=... bash tests/hooks/block-secrets.test.sh`
+# silently re-test the bash hook and pass vacuously — the exact failure mode this suite exists
+# to catch.
+HOOK="${HOOK:-$DIR/../../hooks/block-secrets.sh}"
 
 DASH5="-----"
 BEG="${DASH5}BEGIN"
