@@ -79,6 +79,13 @@ import (
 // A caller that needs to know whether a NUL ended the word — because the `$'…'` it decoded is
 // only one PART of a larger word, and no later part belongs to a word that has ended — wants
 // DecodeTruncated instead.
+//
+// NO PRODUCTION CALLER, deliberately: internal/guardbash's only call site is DecodeTruncated
+// (parse.go:291), because every `$'…'` it decodes is one part of a possibly larger word. Decode
+// stays as this package's documented simple form — the two-line definition above is also the
+// clearest statement of what the truncation flag is FOR — and the test suite and fuzz target
+// both exercise it. Keeping it costs one wrapper; deleting it would move that explanation into a
+// comment nobody can run.
 func Decode(s string) string {
 	text, _ := DecodeTruncated(s)
 

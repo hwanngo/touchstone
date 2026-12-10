@@ -38,6 +38,6 @@ formatters:
   enable: [gofumpt, goimports]
   settings:
     goimports:
-      local-prefixes: [github.com/yourorg/yourrepo] # <- set this
+      local-prefixes: [github.com/hwanngo/touchstone] # the kit's own module path (go.mod)
   exclusions:
     paths: ["^\\.touchstone/"]

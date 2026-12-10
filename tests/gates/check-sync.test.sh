@@ -220,18 +220,19 @@ K="$TMP/kitclone"
 vendor_kit "$K"
 assert_adopter "kit self-adoption" "$K" \
   ".touchstone.toml" "justfile" ".github/dependabot.yml" ".github/workflows/ci.yml" \
-  ".pre-commit-config.yaml" \
+  ".pre-commit-config.yaml" ".golangci.yml" \
   "templates/justfile" "templates/dependabot.yml" "templates/github/workflows/ci.yml" \
-  "templates/pre-commit-config.yaml"
+  "templates/pre-commit-config.yaml" "templates/golangci.yml"
 KIT_RC=0
 KIT_OUT="$(cd "$K" && bash scripts/check-sync.sh 2>&1)" || KIT_RC=$?
 assert_eq "kit self-adoption: check-sync exits 0 in the kit" "0" "$KIT_RC"
 SYNC_OUT="$KIT_OUT"
-assert_eq "kit self-adoption: exactly four declared divergences" "4" "$(count_lines '^  = ')"
+assert_eq "kit self-adoption: exactly five declared divergences" "5" "$(count_lines '^  = ')"
 assert_contains "kit self-adoption: justfile is one of them" "= justfile (declared divergence:" "$KIT_OUT"
 assert_contains "kit self-adoption: dependabot.yml is one of them" "= .github/dependabot.yml (declared divergence:" "$KIT_OUT"
 assert_contains "kit self-adoption: ci.yml is one of them" "= .github/workflows/ci.yml (declared divergence:" "$KIT_OUT"
 assert_contains "kit self-adoption: .pre-commit-config.yaml is one of them" "= .pre-commit-config.yaml (declared divergence:" "$KIT_OUT"
+assert_contains "kit self-adoption: .golangci.yml is one of them" "= .golangci.yml (declared divergence:" "$KIT_OUT"
 
 # ...and it is not green by accident: remove one declaration and the kit goes red.
 sed '/^  "justfile :: /d' "$K/.touchstone.toml" >"$K/.touchstone.toml.new"
