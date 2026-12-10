@@ -39,8 +39,23 @@ type Redirect struct {
 	Target Word
 }
 
-// Invocation is one command the shell would run: its argv words and the redirections of the
-// statement that carries it.
+// Assign is one variable assignment made in front of a command: `HUSKY=0 git commit -m x`
+// assigns HUSKY for the duration of that git command.
+//
+// It is reported SEPARATELY from Args because it is not argv — git never sees it — and it is
+// reported AT ALL because a deny rule reads it. Four env vars disable git hooks as surely as
+// `--no-verify` does (`HUSKY=0`, `HUSKY_SKIP_HOOKS`, `SKIP`, `PRE_COMMIT_ALLOW_NO_CONFIG`), and
+// `GIT_CONFIG_KEY_n=core.hooksPath` is the `-c core.hooksPath=` bypass spelled through the
+// environment. Name and Value are both needed, not merely the presence of an assignment:
+// hooks/guard-bash.sh denies `GIT_CONFIG_KEY_0=core.hooksPath` and allows
+// `GIT_CONFIG_KEY_0=user.name`, which only the value tells apart.
+type Assign struct {
+	Name  string
+	Value Word
+}
+
+// Invocation is one command the shell would run: its argv words, the assignments made in front
+// of it, and the redirections of the statement that carries it.
 //
 // Args excludes leading variable assignments (`HUSKY=0 git commit …` is argv `git commit …`), so
 // Args[0] is the command word. It can be EMPTY while Redirects is not: `> .env` truncates the
@@ -50,6 +65,7 @@ type Redirect struct {
 // is precisely what replaces the bash guard's positional scan over tokens.
 type Invocation struct {
 	Args      []Word
+	Assigns   []Assign
 	Redirects []Redirect
 }
 
@@ -71,14 +87,36 @@ type Invocation struct {
 // Invocations come back in source order (the Walk is depth-first and pre-order), and a command
 // substitution's body follows the word that contains it.
 func Parse(command string) ([]Invocation, error) {
-	// THE COMMAND ENDS AT THE FIRST NUL. The command string reaches the shell as one argv word
-	// of `bash -c`, and argv words cross execve as NUL-terminated C strings, so no shell ever
-	// sees the tail. Truncating here is also the only defence against a hole in the parser's
-	// own habits: mvdan.cc/sh silently DROPS a literal NUL byte rather than ending the word at
+	// A LITERAL NUL BYTE ENDS A WORD, so it becomes a WORD SEPARATOR here.
+	//
+	// Ruling 24 says a word ends at its first NUL, because that is where execve ends it, and
+	// mvdan.cc/sh does not help: it silently DROPS a literal NUL rather than ending anything at
 	// it, which would glue `--force` to whatever followed and hide the flag from the rule.
-	if i := strings.IndexByte(command, 0); i >= 0 {
-		command = command[:i]
-	}
+	//
+	// Not a truncation, because the TAIL may hold the violation and whether it runs is a
+	// property of the host executor rather than of this repo: `echo hi\x00; git push --force`
+	// truncates to `echo hi` and the force-push is never analysed. And NO TEST CAN CATCH THIS
+	// EITHER WAY — a NUL cannot travel through the bash harness's shell variables, so the
+	// differential replay is blind to the whole class, and it has to be right by construction.
+	// Keeping the tail costs only the analysis of a command that may never run, which ADDS a
+	// denial where truncation would drop one.
+	//
+	// A space and not a newline, which is the other obvious separator, because a newline ends a
+	// STATEMENT and so cannot stand wherever a statement cannot end. Measured on v3.15.0, a NUL
+	// in front of an ordinary separator then stops the command parsing at all — and a parse
+	// error allows, losing the part BEFORE the NUL as well:
+	//
+	//	git push --force\x00; echo hi   ->  "2:1: `;` can only immediately follow a statement"
+	//	git push --force\x00&& echo hi  ->  "2:1: `&&` can only immediately follow a statement"
+	//	git push --force\x00| cat       ->  "2:1: `|` can only immediately follow a statement"
+	//
+	// A space is only a WORD terminator, so each of those parses, keeps its own separator, and
+	// denies. Its one weakness is the mirror of the newline's strength: a tail that begins a new
+	// command with no separator of its own (`echo hi\x00git push --force`) becomes argv of the
+	// first command instead of a second command. No host runs a force-push there — one that
+	// ends the string at the NUL runs `echo hi`, one that strips NULs runs `echo higit …` — so
+	// the shape where the space reads less is a shape where nothing dangerous executes.
+	command = strings.ReplaceAll(command, "\x00", " ")
 
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil {
@@ -101,23 +139,44 @@ func Parse(command string) ([]Invocation, error) {
 	return invocations, nil
 }
 
-// invocationOf collects one statement's argv words and redirections, and reports whether the
-// statement carries anything a rule could act on.
+// invocationOf collects one statement's argv words, leading assignments and redirections, and
+// reports whether the statement carries anything a rule could act on.
 //
 // A statement whose command is a compound (a pipeline, a list, a subshell, an `if`) contributes
 // no words of its own — Walk visits the commands inside it separately — but it may still carry
 // REDIRECTIONS, which belong to the compound rather than to any one command in it: `( git push )
 // > .env` writes the file. Such a statement is kept, with no args and its redirects, so the
-// write is not lost. A statement with neither words nor redirects (the pipeline itself, a bare
-// assignment) is dropped, because an empty invocation is noise every rule would have to skip.
+// write is not lost.
+//
+// A statement with neither words nor redirects is dropped, and that includes a statement that is
+// ONLY assignments (`x=$(git push -f)`): nothing is run, so there is no invocation to judge, and
+// no rule can act on it — the env-bypass deny needs a git subcommand to fire, so
+// `HUSKY_SKIP_HOOKS=1` with no command is allowed by hooks/guard-bash.sh too. What such a
+// statement ASSIGNS is still walked, so the force-push inside that substitution is not lost.
+//
+// `export HUSKY=0` is a *syntax.DeclClause rather than a CallExpr and so contributes nothing
+// here. That is parity, not an oversight: the bash guard breaks out of its own scan at `export`
+// and allows the segment.
 func invocationOf(stmt *syntax.Stmt) (Invocation, bool) {
 	var invocation Invocation
 
-	// Assigns is deliberately not read: `HUSKY=0 git commit -m x` is argv `git commit -m x`,
-	// and the bash guard had to walk past leading assignments by hand to get there.
 	if call, isCall := stmt.Cmd.(*syntax.CallExpr); isCall {
 		for _, arg := range call.Args {
 			invocation.Args = append(invocation.Args, flattenWord(arg))
+		}
+		for _, assign := range call.Assigns {
+			if assign.Name == nil {
+				// Not reachable through a leading `NAME=value`, but a nil dereference
+				// inside a hook is not a crash anyone reads: it is the guard rendering no
+				// decision, which the harness takes as allow — for every rule at once.
+				continue
+			}
+			// An array assignment (`x=(a b)`) has no Value word; flattenWord renders a nil
+			// word as the empty one, which is what it is worth to a rule reading the value.
+			invocation.Assigns = append(invocation.Assigns, Assign{
+				Name:  assign.Name.Value,
+				Value: flattenWord(assign.Value),
+			})
 		}
 	}
 
@@ -158,7 +217,13 @@ func flattenWord(word *syntax.Word) Word {
 // concatenated: a *syntax.Lit with its backslash escapes resolved, a *syntax.SglQuoted verbatim
 // (a backslash inside `'…'` is an ordinary character in every shell), and the contents of a
 // *syntax.DblQuoted flattened by these same rules. A `$'…'` — SglQuoted with Dollar set — goes
-// through ansic.Decode, which is the only way `$'\x2d\x2dforce'` becomes the flag it is.
+// through ansic.DecodeTruncated, which is the only way `$'\x2d\x2dforce'` becomes the flag it is.
+//
+// Ruling 24 lives in that one branch: a NUL ends the whole WORD, not just the part it sits in,
+// because execve hands `git` the two bytes `-f` out of `$'-f\x00'orce` whatever the shell stored.
+// So a truncated part stops the loop and the remaining parts are dropped — concatenating them
+// would assemble `-force`, a word no program ever receives, and the force-push rule would be
+// reading text that does not exist.
 //
 // EVERY OTHER PART CONTRIBUTES NO TEXT AND SETS Unknowable. That covers command substitution
 // (both the `$(…)` and the backquoted form), parameter expansion (`$HOME`, `${HOME}`,
@@ -180,9 +245,9 @@ func flattenParts(parts []syntax.WordPart, text *strings.Builder, flat *Word) (e
 
 				continue
 			}
-			decoded, nul := decodeANSIC(p.Value)
+			decoded, truncated := ansic.DecodeTruncated(p.Value)
 			text.WriteString(decoded)
-			if nul {
+			if truncated {
 				return true
 			}
 		case *syntax.DblQuoted:
@@ -214,8 +279,8 @@ func flattenParts(parts []syntax.WordPart, text *strings.Builder, flat *Word) (e
 // that does not reach the program, which adds a denial instead of hiding one.
 //
 // A trailing backslash contributes nothing at all, which is the bash guard's answer too. No NUL
-// check is needed: Parse ended the command at the first NUL, and the parser drops any that
-// somehow remains, so a literal cannot carry one.
+// check is needed: Parse turned every literal NUL into a statement separator before parsing, and
+// the parser drops any that somehow remains, so a literal cannot carry one.
 func unescapeLit(s string, text *strings.Builder, flat *Word) {
 	for i := 0; i < len(s); i++ {
 		if s[i] != '\\' {
@@ -232,34 +297,4 @@ func unescapeLit(s string, text *strings.Builder, flat *Word) {
 			text.WriteByte(s[i])
 		}
 	}
-}
-
-// decodeANSIC decodes one `$'…'` body and reports whether a NUL ended it.
-//
-// Ruling 24: a NUL ends the whole WORD, not just the part it appears in. ansic.Decode truncates
-// its own string at the first NUL — that is the right answer for a part, because execve hands
-// `git` the seven bytes `--force` out of `$'--force\x00'` whatever the shell stored — but it can
-// only truncate what it is handed. `$'-f\x00'orce` is TWO parts, and concatenating their decoded
-// values yields `-force`, a word no program receives, while the force-push rule needs to see the
-// `-f` that git actually gets.
-//
-// Decode returns no flag saying it truncated, so one is derived: a sentinel byte is appended to
-// the input, and the two decodes are compared BY LENGTH. A decode that ran to the end gains the
-// sentinel and so gains at least one byte; a decode that stopped at a NUL gains nothing, because
-// the sentinel sits beyond the NUL and is thrown away with everything else there.
-//
-// Length, not a suffix test: `$'-fX\x00'` decodes to `-fX` whether or not a sentinel `X` was
-// appended, so a decoder that looked for a trailing `X` would read that word's own last
-// character as its sentinel, strip it, and report that the word had not ended.
-//
-// `X` is the sentinel because Decode cannot absorb it into an escape — it is neither a hex digit
-// nor an octal digit nor one of the named escape letters, and Decode copies through as written
-// anything it does not recognise. A digit would be wrong here: appending `2` to `\x2` yields
-// `\x22`, one byte decoded out of both, which is exactly the false "it ended" this test avoids.
-func decodeANSIC(value string) (text string, ended bool) {
-	const sentinel = "X"
-
-	text = ansic.Decode(value)
-
-	return text, len(ansic.Decode(value+sentinel)) == len(text)
 }

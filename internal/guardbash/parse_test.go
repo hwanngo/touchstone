@@ -90,24 +90,60 @@ func TestDecodesAnsiCFlag(t *testing.T) {
 
 func TestNulEndsTheWholeFlattenedWord(t *testing.T) {
 	t.Parallel()
-	// Ruling 24. ansic.Decode ends its own string at a NUL, but it can only truncate the PART
-	// it is handed: `$'-f\x00'orce` is two parts, and concatenating them blindly yields
-	// `-force`, a word no program ever receives. execve hands git the two bytes `-f` — a real
-	// force-push — so the force-push rule must see `-f` and nothing more.
+	// Ruling 24. ansic.DecodeTruncated ends its own string at a NUL, but it can only truncate
+	// the PART it is handed: `$'-f\x00'orce` is two parts, and concatenating them blindly
+	// yields `-force`, a word no program ever receives. execve hands git the two bytes `-f` —
+	// a real force-push — so the force-push rule must see `-f` and nothing more.
 	wantArgs(t, `git push $'-f\x00'orce`, "git", "push", "-f")
 	wantArgs(t, `git push $'--force\x00'`, "git", "push", "--force")
-	// A word whose own last character is the byte decodeANSIC appends as its sentinel. The
-	// truncation test compares LENGTHS for this reason; a suffix test would read this `X` as
-	// its own sentinel, drop it, and carry on concatenating into `-force`.
+	// A word whose own last character is `X`, the byte an earlier version of this code appended
+	// as a probe to find out whether the decoder had truncated. It read the word's own `X` as
+	// its probe, dropped it, and concatenated on into `-force`. The decoder now returns the
+	// fact instead of having it guessed; this row is what proves it.
 	wantArgs(t, `git push $'-fX\x00'orce`, "git", "push", "-fX")
-	// A NUL in the command string itself ends the command, for the same reason one level up:
-	// the command crosses execve as the argv of `bash -c`, so the shell is never handed the
-	// tail. Without this, the parser's own habit of silently DROPPING a literal NUL would glue
-	// `--force` to whatever followed and hide the flag.
-	wantArgs(t, "git push --force\x00X", "git", "push", "--force")
-	if invocations := mustParse(t, "\x00git push --force"); len(invocations) != 0 {
-		t.Errorf("a command that begins with a NUL reaches no shell; got %v", invocations)
+	// A LITERAL NUL byte ends the word too, and the word ONLY: Parse turns it into a word
+	// separator, so `--force` is a word of its own and the tail is still analysed. Without
+	// that, the parser's habit of silently dropping a literal NUL would glue `--force` to
+	// whatever followed and hide the flag; with a truncation instead, the tail — where the
+	// violation may be — would be thrown away.
+	wantArgs(t, "git push --force\x00X", "git", "push", "--force", "X")
+}
+
+// TestNulKeepsBothSidesOfTheCommand covers the other half of the NUL rule, in a test of its own
+// so that one failing row cannot hide the rest: the rows below are the only pins this class will
+// ever have, because a NUL cannot travel through the bash harness's shell variables and the
+// differential replay is therefore blind to all of it.
+func TestNulKeepsBothSidesOfTheCommand(t *testing.T) {
+	t.Parallel()
+	// A violation BEHIND the NUL is analysed — a truncating Parse would have read `echo hi` and
+	// stopped.
+	invocations := mustParse(t, "echo hi\x00; git push --force")
+	if len(invocations) != 2 {
+		t.Fatalf("Parse returned %d invocations, want 2: %v", len(invocations), invocations)
 	}
+	if got := argTexts(invocations[1]); !slices.Equal(got, []string{"git", "push", "--force"}) {
+		t.Errorf("args = %q, want the force-push behind the NUL to be analysed", got)
+	}
+	// …and a violation IN FRONT of one is not lost to a parse error. A newline separator fails
+	// exactly here, with "`;` can only immediately follow a statement", which allows and takes
+	// the force-push with it; a space keeps the command's own separator working.
+	for _, command := range []string{
+		"git push --force\x00; echo hi",
+		"git push --force\x00&& echo hi",
+		"git push --force\x00| cat",
+	} {
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			invocations := mustParse(t, command)
+			if len(invocations) != 2 {
+				t.Fatalf("returned %d invocations, want 2: %v", len(invocations), invocations)
+			}
+			if got := argTexts(invocations[0]); !slices.Equal(got, []string{"git", "push", "--force"}) {
+				t.Errorf("args = %q, want the force-push in front of the NUL", got)
+			}
+		})
+	}
+	wantArgs(t, "\x00git push --force", "git", "push", "--force")
 }
 
 func TestCommandSubstIsUnknowable(t *testing.T) {
@@ -151,10 +187,13 @@ func TestParamExpIsUnknowable(t *testing.T) {
 	// All three spellings are parameter expansion, and none of their runtime values is in the
 	// text. `${x:-y}` in particular looks like it carries a literal `y`; it contributes nothing.
 	for _, command := range []string{`git push ${HOME}`, `git push $HOME`, `git push ${x:-y}`} {
-		invocation := wantArgs(t, command, "git", "push", "")
-		if !invocation.Args[2].Unknowable {
-			t.Errorf("Parse(%q) arg 2 should be Unknowable", command)
-		}
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			invocation := wantArgs(t, command, "git", "push", "")
+			if !invocation.Args[2].Unknowable {
+				t.Error("arg 2 should be Unknowable")
+			}
+		})
 	}
 	// A redirect target is flattened by the same code, so the expansion drops out of the path
 	// and leaves the basename the .env rule reads.
@@ -300,12 +339,15 @@ func TestBackslashEscapeIsRemoved(t *testing.T) {
 		// A trailing backslash contributes nothing, again matching the bash guard.
 		{`git push --force\`, []string{"git", "push", "--force"}, 2},
 	} {
-		invocation := wantArgs(t, c.command, c.want...)
-		// Escaping counts as quoting: it is the same fact about the word, that its text is not
-		// what the source says.
-		if !invocation.Args[c.escaped].Quoted {
-			t.Errorf("Parse(%q): the escaped word should be Quoted", c.command)
-		}
+		t.Run(c.command, func(t *testing.T) {
+			t.Parallel()
+			invocation := wantArgs(t, c.command, c.want...)
+			// Escaping counts as quoting: it is the same fact about the word, that its
+			// text is not what the source says.
+			if !invocation.Args[c.escaped].Quoted {
+				t.Error("the escaped word should be Quoted")
+			}
+		})
 	}
 	// A redirect target is unescaped by the same code.
 	invocation := wantArgs(t, `cat > \.env`, "cat")
@@ -322,6 +364,12 @@ func TestSingleQuotesKeepTheirBackslash(t *testing.T) {
 	if !invocation.Args[2].Quoted {
 		t.Error("a single-quoted word should be Quoted")
 	}
+	// And the ANSI-C decoder must not run on a plain `'…'`, which is what the Dollar check on
+	// the part is for. The row above cannot show that: `\o` is unrecognised, so Decode re-emits
+	// it unchanged and the word is a fixed point of the decoder. `\x2d` is not — decoding it
+	// here would turn an argument bash passes through literally into a force-push flag and deny
+	// a command the baseline allows.
+	wantArgs(t, `git push '\x2d\x2dforce'`, "git", "push", `\x2d\x2dforce`)
 }
 
 func TestPlainWordIsNeitherQuotedNorUnknowable(t *testing.T) {
@@ -372,18 +420,19 @@ func TestReachesListAndPipelineMembers(t *testing.T) {
 		{`for f in a b; do git push -f; done`, [][]string{{"git", "push", "-f"}}},
 		{`case x in y) git push -f;; esac`, [][]string{{"git", "push", "-f"}}},
 	} {
-		invocations := mustParse(t, c.command)
-		if len(invocations) != len(c.want) {
-			t.Errorf("Parse(%q) returned %d invocations, want %d: %v",
-				c.command, len(invocations), len(c.want), invocations)
-
-			continue
-		}
-		for i, want := range c.want {
-			if got := argTexts(invocations[i]); !slices.Equal(got, want) {
-				t.Errorf("Parse(%q) invocation %d args = %q, want %q", c.command, i, got, want)
+		t.Run(c.command, func(t *testing.T) {
+			t.Parallel()
+			invocations := mustParse(t, c.command)
+			if len(invocations) != len(c.want) {
+				t.Fatalf("returned %d invocations, want %d: %v",
+					len(invocations), len(c.want), invocations)
 			}
-		}
+			for i, want := range c.want {
+				if got := argTexts(invocations[i]); !slices.Equal(got, want) {
+					t.Errorf("invocation %d args = %q, want %q", i, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -396,18 +445,85 @@ func TestLineContinuationJoins(t *testing.T) {
 	wantArgs(t, "git push --fo\\\nrce", "git", "push", "--force")
 }
 
-func TestAssignmentsAreNotArguments(t *testing.T) {
+// assignPairs is one invocation's assignments as `NAME=value` strings, for comparison.
+func assignPairs(invocation guardbash.Invocation) []string {
+	pairs := make([]string, 0, len(invocation.Assigns))
+	for _, assign := range invocation.Assigns {
+		pairs = append(pairs, assign.Name+"="+assign.Value.Text)
+	}
+
+	return pairs
+}
+
+func TestAssignmentsAreNotArgumentsButAreReported(t *testing.T) {
 	t.Parallel()
-	// A leading assignment is not the command word, and the AST already says so — the bash
-	// guard had to walk past assignments by hand.
-	wantArgs(t, `HUSKY=0 git commit -m x`, "git", "commit", "-m", "x")
-	// An assignment with nothing else is no invocation at all, but what it ASSIGNS still runs.
+	// A leading assignment is not argv — git never sees it — and the AST already says so, where
+	// the bash guard had to walk past assignments by hand. But it is not thrown away: four env
+	// vars disable git hooks as surely as `--no-verify`, and the deny rule needs each
+	// assignment's NAME AND VALUE. The bash suite denies rows 1-3 below and allows rows 4-5,
+	// which only the value tells apart — so a shape missing from Assigns is a rule that cannot
+	// be written at all.
+	for _, c := range []struct {
+		command string
+		args    []string
+		assigns []string
+	}{
+		{`HUSKY=0 git commit -m x`, []string{"git", "commit", "-m", "x"}, []string{"HUSKY=0"}},
+		{
+			`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null git commit -m x`,
+			[]string{"git", "commit", "-m", "x"},
+			[]string{
+				"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath",
+				"GIT_CONFIG_VALUE_0=/dev/null",
+			},
+		},
+		{`HUSKY_SKIP_HOOKS=1 git commit -m x`, []string{"git", "commit", "-m", "x"}, []string{"HUSKY_SKIP_HOOKS=1"}},
+		{
+			`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit -m x`,
+			[]string{"git", "commit", "-m", "x"},
+			[]string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=user.name", "GIT_CONFIG_VALUE_0=x"},
+		},
+		{`HUSKY_SKIP_HOOKS=1 npm test`, []string{"npm", "test"}, []string{"HUSKY_SKIP_HOOKS=1"}},
+		// A quoted or escaped value is the same assignment. The bash guard compares the token
+		// `HUSKY=0` after its own unquoting, and so must this.
+		{`HUSKY="0" git commit -m x`, []string{"git", "commit", "-m", "x"}, []string{"HUSKY=0"}},
+		{`SKIP=lint\,test git commit -m x`, []string{"git", "commit", "-m", "x"}, []string{"SKIP=lint,test"}},
+	} {
+		t.Run(c.command, func(t *testing.T) {
+			t.Parallel()
+			invocation := wantArgs(t, c.command, c.args...)
+			if got := assignPairs(invocation); !slices.Equal(got, c.assigns) {
+				t.Errorf("assigns = %q, want %q", got, c.assigns)
+			}
+		})
+	}
+	// A command with no assignments has none — the companion that stops the above from passing
+	// on an implementation that invents them.
+	if got := assignPairs(wantArgs(t, `git commit -m x`, "git", "commit", "-m", "x")); len(got) != 0 {
+		t.Errorf("assigns = %q, want none", got)
+	}
+}
+
+func TestAssignmentOnlyStatementIsNoInvocation(t *testing.T) {
+	t.Parallel()
+	// Nothing is RUN, so there is nothing to judge, and no rule could act anyway: the
+	// env-bypass deny needs a git subcommand, so hooks/guard-bash.sh allows a bare
+	// `HUSKY_SKIP_HOOKS=1` too. What the assignment assigns is still walked, so a force-push
+	// hiding in the substitution is not lost.
 	invocations := mustParse(t, `x=$(git push -f)`)
 	if len(invocations) != 1 {
 		t.Fatalf("Parse returned %d invocations, want 1: %v", len(invocations), invocations)
 	}
 	if got := argTexts(invocations[0]); !slices.Equal(got, []string{"git", "push", "-f"}) {
 		t.Errorf("args = %q, want [git push -f]", got)
+	}
+	if invocations := mustParse(t, `HUSKY=0`); len(invocations) != 0 {
+		t.Errorf("Parse(\"HUSKY=0\") = %v, want no invocation for a statement that runs nothing", invocations)
+	}
+	// `export HUSKY=0` is a declaration, not a call, and contributes nothing — which is parity:
+	// the bash guard breaks out of its scan at `export` and allows that segment.
+	if invocations := mustParse(t, `export HUSKY=0`); len(invocations) != 0 {
+		t.Errorf("Parse(\"export HUSKY=0\") = %v, want no invocation", invocations)
 	}
 }
 
@@ -417,13 +533,16 @@ func TestEmptyCommandYieldsNoInvocations(t *testing.T) {
 	// nothing on their own; they are here because every other test in this file states an exact
 	// non-zero count, which is what pins them.
 	for _, command := range []string{"", "   ", "\n", "# just a comment"} {
-		invocations, err := guardbash.Parse(command)
-		if err != nil {
-			t.Errorf("Parse(%q) returned error: %v", command, err)
-		}
-		if len(invocations) != 0 {
-			t.Errorf("Parse(%q) = %v, want no invocations", command, invocations)
-		}
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			invocations, err := guardbash.Parse(command)
+			if err != nil {
+				t.Errorf("returned error: %v", err)
+			}
+			if len(invocations) != 0 {
+				t.Errorf("= %v, want no invocations", invocations)
+			}
+		})
 	}
 }
 
@@ -433,13 +552,16 @@ func TestParseErrorReturnsError(t *testing.T) {
 	// result alongside it: a half-parsed command analysed as if whole is a decision made on
 	// text the shell would never have run.
 	for _, command := range []string{`git push --force "`, `git push --force $(`, `if git push; then`} {
-		invocations, err := guardbash.Parse(command)
-		if err == nil {
-			t.Errorf("Parse(%q) returned no error", command)
-		}
-		if invocations != nil {
-			t.Errorf("Parse(%q) returned %v alongside its error, want none", command, invocations)
-		}
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			invocations, err := guardbash.Parse(command)
+			if err == nil {
+				t.Error("returned no error")
+			}
+			if invocations != nil {
+				t.Errorf("returned %v alongside its error, want none", invocations)
+			}
+		})
 	}
 }
 
@@ -456,13 +578,16 @@ func TestInvalidUTF8DoesNotPanic(t *testing.T) {
 		"git push --force \xc3",
 		"git push '\xff'",
 	} {
-		invocations, err := guardbash.Parse(command)
-		if err == nil {
-			t.Errorf("Parse(%q) = %v, want the invalid-UTF-8 parse error", command, invocations)
-		}
-		if invocations != nil {
-			t.Errorf("Parse(%q) returned %v alongside its error, want none", command, invocations)
-		}
+		t.Run(command, func(t *testing.T) {
+			t.Parallel()
+			invocations, err := guardbash.Parse(command)
+			if err == nil {
+				t.Errorf("= %v, want the invalid-UTF-8 parse error", invocations)
+			}
+			if invocations != nil {
+				t.Errorf("returned %v alongside its error, want none", invocations)
+			}
+		})
 	}
 	// Valid multi-byte text is not an error, and is carried through byte for byte.
 	wantArgs(t, "git commit -m 'héllo wörld'", "git", "commit", "-m", "héllo wörld")
