@@ -78,3 +78,57 @@ func TestDecode(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodeTruncatedReportsTheNul pins the second return value, which exists because the only
+// caller — the AST layer's word flattener — must end the WHOLE word at the NUL, across the parts
+// that `$'…'` is only one of. Decode's string cannot carry that fact: the `-fX\x00` row below is
+// the counter-example to every scheme that probes for it by appending a sentinel byte, because
+// the word's own last character is already an `X`.
+func TestDecodeTruncatedReportsTheNul(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		in        string
+		want      string
+		truncated bool
+	}{
+		// Every spelling of a NUL truncates, and says so.
+		{`--force\x00TAIL`, "--force", true},
+		{`--force\0TAIL`, "--force", true},
+		{`--force\400TAIL`, "--force", true}, // 0o400 & 0xff == 0
+		{`--force\u0000TAIL`, "--force", true},
+		{"--force\x00TAIL", "--force", true}, // a literal NUL byte, no backslash in sight
+		{`\x00`, "", true},                   // nothing before the NUL is still a truncation
+		{`-fX\x00`, "-fX", true},             // the sentinel collision
+		// Decoding, however much it shortens the string, is not truncation: nothing the
+		// program would have received is missing.
+		{`\x2d\x2dforce`, "--force", false},
+		{`--force`, "--force", false},
+		{``, "", false},
+		// An escape left as written is not truncation either. These are the tails a sentinel
+		// probe would have had to get right, and the reason not to use one.
+		{`\`, `\`, false},
+		{`\x`, `\x`, false},
+		{`\x2`, "\x02", false},
+		{`\q`, `\q`, false},
+		{`\cA`, `\cA`, false},
+		{`\ud800`, `\ud800`, false},
+	} {
+		got, truncated := ansic.DecodeTruncated(c.in)
+		if got != c.want || truncated != c.truncated {
+			t.Errorf("DecodeTruncated(%q) = %q, %t, want %q, %t",
+				c.in, got, truncated, c.want, c.truncated)
+		}
+	}
+}
+
+// TestDecodeMatchesDecodeTruncated keeps the thin wrapper honest: Decode is DecodeTruncated's
+// text and nothing else, over the whole shared table.
+func TestDecodeMatchesDecodeTruncated(t *testing.T) {
+	t.Parallel()
+	for _, c := range decodeCases {
+		text, _ := ansic.DecodeTruncated(c.in)
+		if got := ansic.Decode(c.in); got != text {
+			t.Errorf("Decode(%q) = %q, but DecodeTruncated returned %q", c.in, got, text)
+		}
+	}
+}

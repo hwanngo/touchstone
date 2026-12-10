@@ -75,14 +75,40 @@ import (
 // `\x` and the octal escapes produce a single eight-bit BYTE, as bash does, so the result is not
 // necessarily valid UTF-8; `\u` and `\U` produce the UTF-8 encoding of the scalar. The caller
 // compares decoded tokens for equality, which byte strings support fine.
+//
+// A caller that needs to know whether a NUL ended the word — because the `$'…'` it decoded is
+// only one PART of a larger word, and no later part belongs to a word that has ended — wants
+// DecodeTruncated instead.
 func Decode(s string) string {
+	text, _ := DecodeTruncated(s)
+
+	return text
+}
+
+// DecodeTruncated is Decode, and additionally reports whether a NUL ended the word: whether
+// input was DISCARDED rather than decoded.
+//
+// The fact is returned rather than left for the caller to deduce, because it cannot be deduced
+// from the string. A shell word is a sequence of PARTS — `$'-f\x00'orce` is two of them — and a
+// word that ended inside one part must not pick up the next, or the caller assembles `-force`,
+// a word no program ever receives, out of the `-f` that execve really hands over. Decode can
+// only truncate the part it is given, so only it knows where the word stopped.
+//
+// The deduction a caller would otherwise attempt — append a sentinel byte and see whether it
+// survives — is both subtle and fragile. Subtle: a value whose own last byte IS the sentinel
+// (`$'-fX\x00'`) defeats a suffix test, which silently shortens the word by one character.
+// Fragile: it leans on this package never dropping an unrecognised escape, which is true and
+// deliberate but is a property of the implementation, not of the signature. A security decoder
+// should hand back what it knows.
+func DecodeTruncated(s string) (text string, truncated bool) {
 	if !strings.ContainsRune(s, '\\') {
 		// Nothing to decode, but the NUL rule still applies: a literal NUL byte terminates the
 		// word just as an escaped one does.
 		if i := strings.IndexByte(s, 0); i >= 0 {
-			return s[:i]
+			return s[:i], true
 		}
-		return s
+
+		return s, false
 	}
 
 	var b strings.Builder
@@ -91,7 +117,7 @@ func Decode(s string) string {
 	for i := 0; i < len(s); {
 		if s[i] != '\\' {
 			if s[i] == 0 {
-				return b.String()
+				return b.String(), true
 			}
 			b.WriteByte(s[i])
 			i++
@@ -101,7 +127,7 @@ func Decode(s string) string {
 		if nul {
 			// The escape evaluated to NUL. Everything after it is beyond the end of the
 			// word the program will see, so stop here and keep what came before.
-			return b.String()
+			return b.String(), true
 		}
 		if n > 0 {
 			i += n
@@ -113,15 +139,16 @@ func Decode(s string) string {
 		b.WriteByte('\\')
 		i++
 	}
-	return b.String()
+
+	return b.String(), false
 }
 
 // writeEscape decodes the escape at the start of s (which always begins with a backslash),
 // appends its value to b and returns the number of input bytes consumed. It returns 0 consumed,
 // having written nothing, when s does not begin with an escape this package decodes — the signal
-// for Decode to leave it as written. It returns nul when the escape evaluates to a NUL byte,
-// again having written nothing: that byte is not part of the word and neither is anything after
-// it, so Decode stops instead of consuming.
+// for DecodeTruncated to leave it as written. It returns nul when the escape evaluates to a NUL
+// byte, again having written nothing: that byte is not part of the word and neither is anything
+// after it, so DecodeTruncated stops instead of consuming, and reports that it did.
 func writeEscape(b *strings.Builder, s string) (consumed int, nul bool) {
 	if len(s) < 2 {
 		return 0, false
