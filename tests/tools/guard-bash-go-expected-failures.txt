@@ -1,0 +1,36 @@
+# The ENUMERATED EXCEPTION to parity: the rows of tests/hooks/guard-bash.test.sh that the Go port
+# answers differently, with the reason each one is the port's answer being the RIGHT one.
+#
+# Read by tests/tools/guard-bash-go-parity.sh, which fails if the replay's failures are not
+# exactly this set — so a FOURTH divergence, or a DIFFERENT third, is loud rather than absorbed
+# into a tally that still says "3 failures". The whole point of writing them down is that "3
+# failures, as expected" must not be something a human has to re-derive by eye each time.
+#
+# `@GIT@` stands for the git binary's name, for the same reason tests/hooks/guard-bash.test.sh
+# assembles its `G` from two fragments: so no file in this repo carries the literal command
+# string the live Bash guard is in the business of denying.
+#
+# One record per line: <label>|<expected>|<actual>, where <label> is the assertion label the
+# harness prints and a newline inside it is written `\n`. Compared as whole lines, never split on
+# `|`, so a row whose command itself contains a pipe needs no escaping. All three records are
+# deny -> allow, i.e. UNDER-denies against the bash baseline, which is the direction that needs a
+# justification — an over-deny would be a different argument.
+#
+# 1. The redirect glued to a DIFFERENT command word. Bash tokenises `git2>out` as the word `git2`
+#    plus the redirect `>out`; running it really does say `git2: 'push' is not a git2 command`, so
+#    argv[0] is `git2` and no git command runs. The suite contradicts itself three rows later,
+#    asserting ALLOW for `${G}2&>out push --force origin main` — the same shape with `&>`, where
+#    the bash guard happened to get it right. Measured on the live hook: the `2>` spelling denies,
+#    the `&>` spelling allows.
+@GIT@2>out push --force origin main|deny|allow
+#
+# 2 and 3. The force-push is a HEREDOC BODY, which is stdin DATA and never command text. Neither
+#    heredoc has a terminator line, so the body runs to the end of the buffer and the force-push
+#    is inside it; mvdan.cc/sh parses both without error and reports the body as part of the
+#    redirect. The bash guard denies them on purpose (see the rows' own comment: a heredoc whose
+#    delimiter never appears "could not run as written", so it treats the tail as command text) —
+#    a deliberate over-deny it adopted because its hand-written body-skip had once swallowed the
+#    rest of a command and switched every rule off. The AST has no such failure mode, so the
+#    over-deny has nothing left to protect.
+cat <<3\n@GIT@ push --force origin main|deny|allow
+cat <<EOF\n@GIT@ push --force origin main|deny|allow

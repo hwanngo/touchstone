@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 
 	"github.com/hwanngo/touchstone/internal/blocksecrets"
+	"github.com/hwanngo/touchstone/internal/guardbash"
 	"github.com/hwanngo/touchstone/internal/hookio"
 	"github.com/hwanngo/touchstone/internal/stdpath"
 )
@@ -29,7 +30,29 @@ func main() {
 // dispatch routes one invocation. Every branch writes its answer to w and returns: there is no
 // usage error and no non-zero exit, because to Claude Code those read as a broken hook rather
 // than as a decision.
+//
+// A PANIC IS NOT A DECISION, so it must not be allowed to become one. An unrecovered panic
+// writes a traceback to stderr and exits 2, and Claude Code reads a non-zero PreToolUse hook as
+// a refusal: the user's tool call is blocked by a guard that never decided anything, with a Go
+// traceback where the reason should be. So a panic here becomes an ALLOW plus a notice — the
+// same shape as every other case the guard cannot handle, and for the same reason (a guard that
+// stopped working must leave a trace, or the one case where it fails is the one case nobody
+// finds out about).
+//
+// Deliberately in dispatch and not in main, so the test suite exercises the real recovery path
+// rather than a copy of it; TestPanicBecomesANoticeNotACrash injects a panic through a reader
+// that panics on Read, which is a real panic on the path every subcommand takes.
+//
+// The panic VALUE is not reported: it can carry a fragment of the user's command, and a hook
+// message is read back by the agent. The traceback is lost with it, which is the accepted cost —
+// the alternative is stderr, which this binary may never write to.
 func dispatch(args []string, r io.Reader, w io.Writer) {
+	defer func() {
+		if recover() != nil {
+			notice(w, "touchstone: touchstone-hook hit an internal error — the guard is OFF for this call")
+		}
+	}()
+
 	if len(args) == 0 {
 		notice(w, "touchstone: touchstone-hook called with no subcommand — the guard is OFF")
 		return
@@ -40,6 +63,8 @@ func dispatch(args []string, r io.Reader, w io.Writer) {
 		fmt.Fprintln(w, version)
 	case "block-secrets":
 		blockSecrets(r, w, stdpath.Resolve(hookDir()))
+	case "guard-bash":
+		guardBash(r, w, stdpath.Resolve(hookDir()))
 	default:
 		notice(w, "touchstone: touchstone-hook: unknown subcommand "+args[0]+" — the guard is OFF")
 	}
@@ -58,6 +83,31 @@ func blockSecrets(r io.Reader, w io.Writer, std string) {
 		// A write error has nowhere to go: stderr is not ours to write to, and stdout is the
 		// thing that just failed. Claude Code reads the absent decision as allow — fail-open.
 		_ = hookio.Deny(w, reason)
+	}
+}
+
+// guardBash runs the Bash guard over one payload. std is passed in rather than resolved here for
+// the same reason blockSecrets takes it: a test can then pin the exact deny envelope without its
+// answer depending on where the test binary happens to live.
+//
+// NO tool_name FILTER, which is parity with hooks/guard-bash.sh:101 — it reads
+// `.tool_input.command` and exits on an empty one, never looking at the tool name. So a payload
+// from another tool carries no command, yields no invocations, and allows in silence; adding a
+// filter here would be a behaviour change dressed as a tidy-up.
+func guardBash(r io.Reader, w io.Writer, std string) {
+	p, err := hookio.Decode(r)
+	if err != nil {
+		notice(w, "touchstone: unreadable hook payload — the Bash guard is OFF")
+		return
+	}
+	reason, deny, message := guardbash.Decide(p.Command, std)
+	switch {
+	case deny:
+		// A write error has nowhere to go: stderr is not ours to write to, and stdout is the
+		// thing that just failed. Claude Code reads the absent decision as allow — fail-open.
+		_ = hookio.Deny(w, reason)
+	case message != "":
+		notice(w, message)
 	}
 }
 

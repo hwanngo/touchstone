@@ -12,7 +12,18 @@ DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$DIR/../lib/assert.sh"
 # shellcheck disable=SC1091
 . "$DIR/../lib/hookcase.sh"
-HOOK="$DIR/../../hooks/guard-bash.sh"
+# Overridable so these same rows can be replayed against the Go port
+# (tests/tools/guard-bash-go.sh): the decisions are the parity contract, so the suite that
+# defines them has to be able to run against either implementation. It must stay a `${HOOK:-…}`
+# default and never an unconditional assignment — as an assignment,
+# `HOOK=... bash tests/hooks/guard-bash.test.sh` silently re-tests the bash hook and passes
+# vacuously, which is the exact failure mode this suite exists to catch.
+#
+# PASS AN ABSOLUTE PATH. The cwd-independence block below `cd`s into a mktemp directory before
+# calling the hook, and tests/lib/hookcase.sh runs `bash "$HOOK"`, so a relative override cannot
+# be found from there — three assertions fail for a path reason while reading like parity bugs in
+# the guard. tests/tools/guard-bash-go-parity.sh passes an absolute path for exactly this reason.
+HOOK="${HOOK:-$DIR/../../hooks/guard-bash.sh}"
 
 G="g""it"
 C="c""ommit"

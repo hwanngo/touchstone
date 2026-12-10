@@ -43,7 +43,22 @@ DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$DIR/../lib/assert.sh"
 # shellcheck disable=SC1091 # resolved relative to this file at runtime, same as every other test file
 . "$DIR/../lib/hookcase.sh"
-HOOK="$DIR/../../hooks/guard-bash.sh"
+# Overridable so these same rows can be replayed against the Go port
+# (tests/tools/guard-bash-go.sh): multibyte safety is part of the parity contract, and the Go
+# port's own failure mode here would be different but no less silent. It must stay a `${HOOK:-…}`
+# default and never an unconditional assignment — as an assignment,
+# `HOOK=... bash tests/hooks/guard-bash-multibyte.test.sh` re-tests the bash hook and passes
+# vacuously.
+HOOK="${HOOK:-$DIR/../../hooks/guard-bash.sh}"
+# GUARD_SRC is the bash guard's SOURCE FILE, always, whatever HOOK points at. The two static
+# invariants at the bottom of this file grep the source for the locale pin and for regex-match
+# operators, and they are assertions about hooks/guard-bash.sh specifically — the awk program
+# lives in it and nowhere else. Reading $HOOK there would break one of them visibly and the other
+# INVISIBLY when HOOK is a shim: `grep -cE '^segments=.*LC_ALL=C awk'` on a three-line exec shim
+# returns 0 and FAILS, while `grep -c '~'` returns the expected 0 and PASSES while testing
+# nothing at all. An assertion that passes regardless of the implementation is worse than an
+# absent one, so neither may read $HOOK.
+GUARD_SRC="$DIR/../../hooks/guard-bash.sh"
 
 G="g""it"
 C="c""ommit"
@@ -127,12 +142,12 @@ check_mb deny "4-byte emoji + chained secret write" \
 #      invocation line (piped into LC_ALL=C awk), not a whole-file substring search: a future
 #      edit that drops the pin from the real call while still discussing it in a comment must
 #      fail this check, not pass it.
-pin_matches="$(grep -cE '^segments=.*\| *LC_ALL=C awk' "$HOOK")"
+pin_matches="$(grep -cE '^segments=.*\| *LC_ALL=C awk' "$GUARD_SRC")"
 assert_eq "awk invocation line carries LC_ALL=C pin (anchored, not a whole-file substring)" "1" "$pin_matches"
 # (d2) zero regex-match operators anywhere in the awk program (whole-file grep is fine, indeed
 #      strictly stronger, here: the awk program is embedded inline, so this also guards against
 #      a `~` reappearing anywhere else in a future edit that touches this file)
-tilde_count="$(grep -c '~' "$HOOK" | tr -d '[:space:]')"
+tilde_count="$(grep -c '~' "$GUARD_SRC" | tr -d '[:space:]')"
 assert_eq "zero '~' regex-match operators in guard-bash.sh" "0" "$tilde_count"
 
 ts_report

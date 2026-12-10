@@ -15,12 +15,43 @@ const denyEnvelope = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permi
 	`"permissionDecisionReason":"touchstone: don't write a real .env/secret file — commit only ` +
 	`*.example templates (standards/practices/security.md)."}}` + "\n"
 
+// The deny envelope for the Bash guard, compared as a literal for the same reason: this
+// subcommand carries a different reason through the same contract, and only a literal catches a
+// shape that stopped being the one Claude Code recognises.
+const bashDenyEnvelope = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",` +
+	`"permissionDecisionReason":"touchstone: use 'git push --force-with-lease', never a bare ` +
+	`--force/-f or a +refspec (standards/practices/collaboration.md)."}}` + "\n"
+
 // guard runs the block-secrets guard over one payload with a pinned standards location.
 func guard(payload string) string {
 	var out bytes.Buffer
 	blockSecrets(strings.NewReader(payload), &out, "standards")
 	return out.String()
 }
+
+// bashGuard runs the Bash guard over one payload with the same pinned standards location, so the
+// envelope below is a fixed string rather than a function of where the test binary lives.
+func bashGuard(payload string) string {
+	var out bytes.Buffer
+	guardBash(strings.NewReader(payload), &out, "standards")
+	return out.String()
+}
+
+// bashPayload wraps one Bash command in the payload shape Claude Code sends.
+func bashPayload(command string) string {
+	encoded, err := json.Marshal(command)
+	if err != nil {
+		panic(err)
+	}
+	return `{"tool_name":"Bash","tool_input":{"command":` + string(encoded) + `}}`
+}
+
+// panicReader panics on the first Read. It is how the top-level recover() is exercised WITHOUT a
+// test-only injection point in production code: hookio.Decode reads stdin, so a reader that
+// panics puts a real panic on the real path every subcommand takes.
+type panicReader struct{}
+
+func (panicReader) Read([]byte) (int, error) { panic("injected panic from panicReader") }
 
 // route runs one argv through the dispatcher.
 func route(args ...string) string {
@@ -75,8 +106,72 @@ func TestUnreadablePayloadNoticesAndAllows(t *testing.T) {
 	wantNotice(t, guard("not json at all"), "unreadable hook payload")
 }
 
+// The argv here must stay a name no subcommand will ever have. It used to be `guard-bash`, which
+// this task turned into a real subcommand — at which point the test was asserting that a WIRED
+// guard reports itself unknown, and it would have gone red for the right reason either way.
 func TestUnknownSubcommandNotices(t *testing.T) {
-	wantNotice(t, route("guard-bash"), "unknown subcommand guard-bash")
+	wantNotice(t, route("guard-emacs"), "unknown subcommand guard-emacs")
+}
+
+// --- the Bash guard ---
+
+func TestBashDenyEnvelopeIsExact(t *testing.T) {
+	got := bashGuard(bashPayload("git push --force origin main"))
+	if got != bashDenyEnvelope {
+		t.Fatalf("deny envelope changed:\n got: %s\nwant: %s", got, bashDenyEnvelope)
+	}
+}
+
+func TestBashAllowWritesNothing(t *testing.T) {
+	if got := bashGuard(bashPayload("git push origin main")); got != "" {
+		t.Fatalf("allow must be empty stdout, got %q", got)
+	}
+}
+
+// A payload carrying no command at all is what every non-Bash tool call looks like here, and
+// hooks/guard-bash.sh exits on it before any rule runs. Silent: a notice on this shape would fire
+// on ordinary traffic.
+func TestBashEmptyCommandWritesNothing(t *testing.T) {
+	for _, payload := range []string{
+		`{"tool_name":"Bash","tool_input":{"command":""}}`,
+		`{"tool_name":"Write","tool_input":{"file_path":".env"}}`,
+	} {
+		if got := bashGuard(payload); got != "" {
+			t.Fatalf("%s: want empty stdout, got %q", payload, got)
+		}
+	}
+}
+
+func TestBashUnreadablePayloadNoticesAndAllows(t *testing.T) {
+	wantNotice(t, bashGuard(""), "unreadable hook payload")
+	wantNotice(t, bashGuard("not json at all"), "unreadable hook payload")
+}
+
+// Fail open is not fall silent, one layer up: a command the shell parser rejects gets no rule run
+// over it, so the guard is off for that call and has to say so.
+func TestBashUnparseableCommandNoticesAndAllows(t *testing.T) {
+	wantNotice(t, bashGuard(bashPayload("echo 'unbalanced")), "could not be parsed")
+}
+
+// dispatch must actually ROUTE the name, which the tests above cannot see: they call guardBash
+// directly, so a `case "guard-bash"` that was never added would leave them all green while every
+// real hook invocation fell through to the unknown-subcommand notice — an allow on every command.
+func TestGuardBashSubcommandIsRouted(t *testing.T) {
+	var out bytes.Buffer
+	dispatch([]string{"guard-bash"}, strings.NewReader(bashPayload("git push --force origin main")), &out)
+	if !strings.Contains(out.String(), `"permissionDecision":"deny"`) {
+		t.Fatalf("guard-bash did not route to a deny: %q", out.String())
+	}
+}
+
+// A PANIC MUST BECOME AN ALLOW PLUS A NOTICE, never a crash and never a deny. A crashed hook
+// writes a Go traceback to stderr and exits non-zero, which Claude Code reads as a broken hook —
+// so the user's tool call is blocked by a guard that never decided anything. The notice is the
+// other half: a guard that was taken out by a bug must not look like a guard that said yes.
+func TestPanicBecomesANoticeNotACrash(t *testing.T) {
+	var out bytes.Buffer
+	dispatch([]string{"guard-bash"}, panicReader{}, &out)
+	wantNotice(t, out.String(), "internal error")
 }
 
 func TestNoSubcommandNotices(t *testing.T) {
