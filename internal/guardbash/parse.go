@@ -49,9 +49,23 @@ type Redirect struct {
 // environment. Name and Value are both needed, not merely the presence of an assignment:
 // hooks/guard-bash.sh denies `GIT_CONFIG_KEY_0=core.hooksPath` and allows
 // `GIT_CONFIG_KEY_0=user.name`, which only the value tells apart.
+//
+// THIS IS ONE OF THE TWO SHAPES THAT BYPASS, so a rule must read Args as well. Put a wrapper in
+// front and the assignment stops being an assignment: in `env HUSKY=0 git commit -m x` the
+// command word is `env` and `HUSKY=0` is an ordinary argv WORD, because `env` is the program
+// that sets it. The AST is right about that, and the bash guard denies that command too
+// (measured), so a rule that scans Assigns alone catches only half of the bypass.
+//
+// Append distinguishes `HUSKY+=0` from `HUSKY=0`, which Name and Value cannot. It is recorded
+// because it is a DECISION, not decoration: the bash guard's env-bypass arm matches neither
+// `HUSKY=0` nor `HUSKY=*` against the append form, so `HUSKY+=0 git commit -m x` and
+// `SKIP+=lint git commit -m x` are both allowed there (measured). A rule reproducing that parity
+// must skip appends; a rule built on `Name + "=" + Value` would deny them instead — the safe
+// direction, but a divergence this type would otherwise be making on the rule's behalf.
 type Assign struct {
-	Name  string
-	Value Word
+	Name   string
+	Value  Word
+	Append bool
 }
 
 // Invocation is one command the shell would run: its argv words, the assignments made in front
@@ -95,11 +109,29 @@ func Parse(command string) ([]Invocation, error) {
 	//
 	// Not a truncation, because the TAIL may hold the violation and whether it runs is a
 	// property of the host executor rather than of this repo: `echo hi\x00; git push --force`
-	// truncates to `echo hi` and the force-push is never analysed. And NO TEST CAN CATCH THIS
-	// EITHER WAY — a NUL cannot travel through the bash harness's shell variables, so the
-	// differential replay is blind to the whole class, and it has to be right by construction.
-	// Keeping the tail costs only the analysis of a command that may never run, which ADDS a
-	// denial where truncation would drop one.
+	// truncates to `echo hi` and the force-push is never analysed. The differential replay
+	// cannot referee any of this — a NUL survives a JSON payload but not the bash harness's
+	// shell variables — so it has to be right by construction, and the honest accounting is
+	// that a space moves the decision in BOTH directions, not just the safe one:
+	//
+	//   - A separator-adjacent NUL GAINS a denial. `echo hi\x00; git push --force` is analysed
+	//     whole here; a truncation would have stopped at `echo hi`.
+	//   - An IN-TOKEN NUL LOSES one, against the bash baseline: the bash guard's own pipeline
+	//     deletes the NUL and so REJOINS the halves of a split token, where a space does not.
+	//     Measured on the live hook with real-NUL payloads — bash denies all three, this
+	//     reading allows all three:
+	//
+	//	git push --fo\x00rce origin main   bash deny;  here `--fo` `rce`
+	//	git commit --no-ve\x00rify -m x    bash deny;  here `--no-ve` `rify`
+	//	cat > .e\x00nv                     bash deny;  here `.e` `nv`
+	//
+	// The split reading is nevertheless the faithful one, and that is the reason to keep it
+	// rather than a consolation: execve hands the program only the bytes BEFORE the NUL, so
+	// what git receives really is `--fo`, which is not `--force` and which git's own
+	// parse-options rejects as ambiguous (`--force`, `--force-with-lease`,
+	// `--force-if-includes`, `--follow-tags`). The bash guard denies a command that cannot
+	// force-push; this one allows a command that cannot either. Do not read the gain above as a
+	// general property: it is specific to a NUL beside a separator.
 	//
 	// A space and not a newline, which is the other obvious separator, because a newline ends a
 	// STATEMENT and so cannot stand wherever a statement cannot end. Measured on v3.15.0, a NUL
@@ -174,8 +206,9 @@ func invocationOf(stmt *syntax.Stmt) (Invocation, bool) {
 			// An array assignment (`x=(a b)`) has no Value word; flattenWord renders a nil
 			// word as the empty one, which is what it is worth to a rule reading the value.
 			invocation.Assigns = append(invocation.Assigns, Assign{
-				Name:  assign.Name.Value,
-				Value: flattenWord(assign.Value),
+				Name:   assign.Name.Value,
+				Value:  flattenWord(assign.Value),
+				Append: assign.Append,
 			})
 		}
 	}

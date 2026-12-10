@@ -144,6 +144,18 @@ func TestNulKeepsBothSidesOfTheCommand(t *testing.T) {
 		})
 	}
 	wantArgs(t, "\x00git push --force", "git", "push", "--force")
+	// And the counter-case, recorded so it cannot change unnoticed: an IN-TOKEN NUL splits the
+	// token, where the bash guard's pipeline deletes the NUL and rejoins the halves. These
+	// three commands DENY on the live hook and are allowed by this reading. That is not the
+	// policy anyone would choose — it is the faithful reading, because execve hands git only
+	// `--fo`, which git itself rejects as ambiguous. See Parse's comment; the row is here so a
+	// future edit to the substitution shows up as a changed expectation rather than silence.
+	wantArgs(t, "git push --fo\x00rce origin main", "git", "push", "--fo", "rce", "origin", "main")
+	wantArgs(t, "git commit --no-ve\x00rify -m x", "git", "commit", "--no-ve", "rify", "-m", "x")
+	invocation := wantArgs(t, "cat > .e\x00nv", "cat", "nv")
+	if len(invocation.Redirects) != 1 || invocation.Redirects[0].Target.Text != ".e" {
+		t.Errorf("redirects = %+v, want one targeting `.e`", invocation.Redirects)
+	}
 }
 
 func TestCommandSubstIsUnknowable(t *testing.T) {
@@ -504,6 +516,47 @@ func TestAssignmentsAreNotArgumentsButAreReported(t *testing.T) {
 	}
 }
 
+func TestAppendAssignmentIsMarked(t *testing.T) {
+	t.Parallel()
+	// `HUSKY+=0` APPENDS to HUSKY; it does not set it to 0. Name and Value alone cannot tell it
+	// from `HUSKY=0`, and the difference is a decision: hooks/guard-bash.sh matches neither
+	// `HUSKY=0` nor `HUSKY=*` against the append form, so `HUSKY+=0 git commit -m x` and
+	// `SKIP+=lint git commit -m x` are both ALLOWED (verified against the live hook). A rule
+	// built on `Name + "=" + Value` would deny them — safe direction, but a divergence this
+	// type would be creating silently. The flag hands the choice to the rule.
+	invocation := wantArgs(t, `HUSKY+=0 git commit -m x`, "git", "commit", "-m", "x")
+	if len(invocation.Assigns) != 1 {
+		t.Fatalf("assigns = %+v, want one", invocation.Assigns)
+	}
+	if got := invocation.Assigns[0]; got.Name != "HUSKY" || got.Value.Text != "0" || !got.Append {
+		t.Errorf("assign = %+v, want Name=HUSKY Value=0 Append=true", got)
+	}
+	// The companion: a plain assignment is not an append.
+	invocation = wantArgs(t, `HUSKY=0 git commit -m x`, "git", "commit", "-m", "x")
+	if invocation.Assigns[0].Append {
+		t.Error("`HUSKY=0` is not an append")
+	}
+}
+
+func TestWrappedAssignmentIsAnArgumentNotAnAssign(t *testing.T) {
+	t.Parallel()
+	// The env bypass has TWO shapes and only one of them is an Assign. With a wrapper in front,
+	// `env` is the command word and the assignment is an ordinary argv word — the AST is right
+	// about that, because `env` really does take `HUSKY=0` as an argument and set it itself.
+	// hooks/guard-bash.sh DENIES `env HUSKY=0 git commit -m x` (verified against the live
+	// hook), so a rule that reads Assigns alone misses it. This row exists to keep that fact
+	// attached to the types rather than only to a comment.
+	invocation := wantArgs(t, `env HUSKY=0 git commit -m x`, "env", "HUSKY=0", "git", "commit", "-m", "x")
+	if len(invocation.Assigns) != 0 {
+		t.Errorf("assigns = %+v, want none: with a wrapper the assignment is argv", invocation.Assigns)
+	}
+	// And the mirror: an assignment in front of the wrapper is an Assign again.
+	invocation = wantArgs(t, `HUSKY=0 env git commit -m x`, "env", "git", "commit", "-m", "x")
+	if got := assignPairs(invocation); !slices.Equal(got, []string{"HUSKY=0"}) {
+		t.Errorf("assigns = %q, want [HUSKY=0]", got)
+	}
+}
+
 func TestAssignmentOnlyStatementIsNoInvocation(t *testing.T) {
 	t.Parallel()
 	// Nothing is RUN, so there is nothing to judge, and no rule could act anyway: the
@@ -615,6 +668,7 @@ func FuzzParseNeverPanicsOrKeepsNul(f *testing.F) {
 		`git push $'\x2d\x2dforce'`,
 		`git push $'-f\x00'orce`,
 		`$(echo git) push ${x:-y} $((1+1))`,
+		`HUSKY=0 SKIP+=$'\x00' env GIT_CONFIG_KEY_0=core.hooksPath git commit -m x`,
 		`cat x > ".env" 2>&1 <<<x`,
 		"cat <<EOF > .env\nbody\nEOF\n",
 		`( git push -f ) && { git commit -n -m x; } | tee \.env`,
@@ -633,9 +687,16 @@ func FuzzParseNeverPanicsOrKeepsNul(f *testing.F) {
 			return
 		}
 		for i, invocation := range invocations {
+			// EVERY text the types expose, not just the obvious ones. An invariant that
+			// skipped a field would be worth exactly as much as the belief that the field
+			// cannot reach it — and the point of asserting it here is not to need that
+			// belief. An assignment's NAME is a text the rule layer compares too.
 			words := append([]guardbash.Word(nil), invocation.Args...)
 			for _, redirect := range invocation.Redirects {
 				words = append(words, redirect.Target)
+			}
+			for _, assign := range invocation.Assigns {
+				words = append(words, assign.Value, guardbash.Word{Text: assign.Name})
 			}
 			for _, word := range words {
 				if strings.ContainsRune(word.Text, 0) {
